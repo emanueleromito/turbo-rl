@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class RunConfig(_Model):
+    name: str = "example"
+    seed: int = 0
+    steps: int = 200
+    output_dir: str = "runs"
+
+
+class LoraConfig(_Model):
+    enabled: bool = False
+    rank: int = 32
+    alpha: int = 64
+
+
+class ModelConfig(_Model):
+    name: str = "Qwen/Qwen3-0.6B"
+    dtype: Literal["bf16", "fp16"] = "bf16"
+    lora: LoraConfig = LoraConfig()
+    revision: str | None = None  # hub commit sha
+    max_model_len: int | None = None  # engine context length; None = model default
+    gradient_checkpointing: bool = False
+
+
+class RolloutConfig(_Model):
+    backend: Literal["vllm", "hf"] = "vllm"
+    group_size: int = 8
+    prompts_per_step: int = 32
+    max_new_tokens: int = 1024
+    temperature: float = 1.0
+    over_request: float | None = None  # resolved by Config: 1.25 strict, 1.5 carryover
+    long_queue: bool = True
+    straggler_stop: bool = False
+    engine_memory_fraction: float = 0.45
+
+
+class TrainConfig(_Model):
+    learning_rate: float = 1.0e-6
+    clip_epsilon: float = 0.2
+    tail_fill: bool = True
+    max_version_lag: int = 1  # used in carryover mode only
+    is_weight_cap: float = 2.0
+    warmup_steps: int = 0  # linear warm-up, then constant
+    micro_batch: int | None = None  # completions per forward; None = the whole step
+    max_grad_norm: float = 1.0
+
+
+class TasksConfig(_Model):
+    source: Literal["rlvr_taskgen", "jsonl"] = "rlvr_taskgen"
+    languages: list[str] = ["en", "it", "de"]  # [all] = every language the source has
+    held_out_tasks: list[str] = []
+    train_tasks: list[str] | None = None  # None = every task of the source except held-out
+    items_per_task: int = 1000  # problems per task per pass over the training set
+    problem_seed: int | None = None  # None = run.seed
+    min_level: int = 2  # rlvr_taskgen: lowest template review level used
+    path: str | None = None  # jsonl: the training file
+    matched: bool = False
+    selector: Literal["off", "adaptive"] = "off"
+
+    @field_validator("selector", mode="before")
+    @classmethod
+    def _yaml_off(cls, v: Any) -> Any:
+        # YAML 1.1 loads an unquoted `off` as False (and `on` as True).
+        if v is False:
+            return "off"
+        return v
+
+
+class RewardsConfig(_Model):
+    guards: list[str] = ["answer_tag", "format_bonus", "min_working", "drop_truncated"]
+    format_bonus: float = 0.1
+    min_working_chars: int = 50
+    timeout_seconds: float = 5
+
+
+class EvalConfig(_Model):
+    every_steps: int = 50
+    seeds_per_task: int = 100
+    benchmarks: list[str] = []  # JSONL files (tasks/jsonl.py format)
+    max_new_tokens: int | None = None  # None = rollout.max_new_tokens
+    languages: list[str] | None = None  # None = tasks.languages
+
+
+class CheckConfig(_Model):
+    agreement_samples: int = 64
+    agreement_max_gap: float = 0.02
+
+
+class LoggingConfig(_Model):
+    wandb: bool = False
+
+
+class ClusterConfig(_Model):
+    launcher: Literal["local", "ssh", "slurm"] = "local"
+    hosts_file: str | None = None
+    controller_port: int = 5555
+    checkpoint_every_steps: int = 50
+
+
+class Config(_Model):
+    run: RunConfig = RunConfig()
+    model: ModelConfig = ModelConfig()
+    mode: Literal["strict", "carryover"] = "strict"
+    rollout: RolloutConfig = RolloutConfig()
+    train: TrainConfig = TrainConfig()
+    tasks: TasksConfig = TasksConfig()
+    rewards: RewardsConfig = RewardsConfig()
+    eval: EvalConfig = EvalConfig()
+    check: CheckConfig = CheckConfig()
+    logging: LoggingConfig = LoggingConfig()
+    cluster: ClusterConfig = ClusterConfig()
+
+    @model_validator(mode="after")
+    def _resolve(self) -> Config:
+        if self.rollout.over_request is None:
+            self.rollout.over_request = 1.5 if self.mode == "carryover" else 1.25
+        if self.tasks.matched:  # the problems may not depend on the answers
+            self.tasks.selector = "off"
+        return self
+
+
+def load_config(path: str | Path) -> Config:
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    return Config.model_validate(data)

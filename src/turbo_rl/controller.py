@@ -1,0 +1,340 @@
+"""Step loop: the scheduler runs each step, the controller logs, evaluates and checkpoints.
+
+Before the first update, the agreement check compares engine and trainer log-probabilities and
+stops the run above `check.agreement_max_gap`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import random
+import subprocess
+import time
+import warnings
+from functools import partial
+from pathlib import Path
+
+import torch
+import yaml
+
+from turbo_rl.buffer import lagged_token_share
+from turbo_rl.cluster.checkpoint import load_checkpoint, save_checkpoint
+from turbo_rl.eval import eval_sets, evaluate, split_means
+from turbo_rl.profiler.events import EventRecorder
+from turbo_rl.profiler.nvml import NvmlSampler
+from turbo_rl.profiler.summary import nvml_summary, run_summary, write_json
+from turbo_rl.rewards.guards import make_guards
+from turbo_rl.rewards.pool import RewardPool, score_group
+from turbo_rl.scheduler import CarryoverScheduler, StrictScheduler, request_seed
+from turbo_rl.selector import Selector
+from turbo_rl.tasks.base import TrainSampler, eval_seeds
+from turbo_rl.trainer.ddp import Trainer, _gaps
+
+SLOT_PERIOD_S = 0.1
+
+
+def check_implemented(cfg) -> None:
+    """Fail at start for settings that cannot run."""
+    if cfg.logging.wandb:
+        raise NotImplementedError("logging.wandb is not implemented")
+    if cfg.mode == "carryover" and not cfg.model.lora.enabled:
+        raise ValueError("mode carryover needs model.lora.enabled: running answers finish on the "
+                         "adapter they started with")
+
+
+def make_source(cfg):
+    if cfg.tasks.source == "jsonl":
+        from turbo_rl.tasks.jsonl import JsonlSource
+
+        if not cfg.tasks.path:
+            raise ValueError("tasks.source jsonl needs tasks.path")
+        return JsonlSource(cfg.tasks.path)
+    from turbo_rl.tasks.rlvr_taskgen import RlvrTaskgenSource
+
+    return RlvrTaskgenSource(cfg.tasks.min_level)
+
+
+def make_engine(cfg, tokenizer):
+    if cfg.rollout.backend == "hf":
+        from turbo_rl.engine.hf import HFEngine
+
+        return HFEngine(cfg, tokenizer)
+    from turbo_rl.engine.vllm import VLLMEngine
+
+    return VLLMEngine(cfg, tokenizer)
+
+
+def make_backends(cfg, tokenizer):
+    """(engine, trainer) of the run."""
+    # Cluster: one worker per GPU, on this machine or on several.
+    if cfg.cluster.launcher != "local" or torch.cuda.device_count() > 1:
+        from turbo_rl.cluster.launcher import make_cluster
+
+        return make_cluster(cfg, tokenizer)
+    trainer = Trainer(cfg, tokenizer)
+    return make_engine(cfg, tokenizer), trainer
+
+
+def load_tokenizer(cfg):
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(cfg.model.name, revision=cfg.model.revision)
+
+
+def train_tasks(cfg, source) -> list[str]:
+    held = cfg.tasks.held_out_tasks
+    return cfg.tasks.train_tasks or [t for t in source.tasks() if t not in held]
+
+
+def _git_commit() -> str | None:
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent,
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() or None
+
+
+async def _sample_slots(rec: EventRecorder, engine) -> None:
+    while True:
+        rec.sample_slots(0, engine.busy_slots(), engine.max_slots)
+        await asyncio.sleep(SLOT_PERIOD_S)
+
+
+async def agreement_check(cfg, engine, trainer, problems) -> float:
+    """Mean |engine - trainer| log-probability over `check.agreement_samples` answers."""
+    g = cfg.rollout.group_size
+    k = math.ceil(cfg.check.agreement_samples / g)
+    groups = await asyncio.gather(*[
+        engine.generate(next(problems), g, -(j + 1), request_seed(cfg.run.seed, 0, j))
+        for j in range(k)])
+    done = [r for grp in groups for r in grp][: cfg.check.agreement_samples]
+    done = [r for r in done if r.token_ids]
+    gaps = _gaps(trainer.logps(done), done)
+    if not gaps:  # no tokens to compare: the check cannot pass
+        raise RuntimeError("agreement check failed: the engine returned no tokens")
+    gap = sum(gaps) / len(gaps)
+    if gap > cfg.check.agreement_max_gap:
+        raise RuntimeError(
+            f"agreement check failed: mean |engine - trainer| log-prob {gap:.4f} nats > "
+            f"{cfg.check.agreement_max_gap} over {len(gaps)} tokens of {len(done)} answers")
+    return gap
+
+
+def _step_record(cfg, step, result, queued: int) -> dict:
+    groups, train_out = result.groups, result.train_out
+    flat = [r for grp in groups for r in grp]
+    rewards = [r.reward for r in flat]
+    same = sum(len({r.reward for r in grp}) == 1 for grp in groups)
+    gap = train_out["agreement_gap"]
+    if gap is not None and gap > cfg.check.agreement_max_gap:
+        warnings.warn(f"step {step}: agreement gap {gap:.4f} nats > {cfg.check.agreement_max_gap}")
+    return {
+        "step": step,
+        "reward_mean": sum(rewards) / len(rewards),
+        "zero_variance_share": same / len(groups),
+        "truncated_share": sum(r.finish_reason == "length" for r in flat) / len(flat),
+        "completion_tokens_mean": sum(len(r.token_ids) for r in flat) / len(flat),
+        "lagged_token_share": lagged_token_share(flat, result.version),
+        **train_out,
+        "weight_version": result.version,
+        **result.stats(),
+        "queued_prompts": queued,
+        "prompts": [[grp[0].problem.task, grp[0].problem.seed, grp[0].problem.language]
+                    for grp in groups],
+    }
+
+
+def _jsonl(path: Path) -> list[dict]:
+    """The complete lines of a file; a killed run can leave half a line at the end."""
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            break
+    return out
+
+
+def _append(path: Path, rows: list[dict]) -> None:
+    with open(path, "a", encoding="utf-8") as f:
+        f.writelines(json.dumps(r) + "\n" for r in rows)
+
+
+def _keep_until(path: Path, step: int) -> list[dict]:
+    """Drop the records a resumed run is about to write again; return the others."""
+    rows = [r for r in _jsonl(path) if r["step"] <= step and not r.get("rerun")]
+    path.write_text("", encoding="utf-8")
+    _append(path, rows)
+    return rows
+
+
+def _rng_state() -> dict:
+    return {"python": random.getstate(), "torch": torch.get_rng_state(),
+            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []}
+
+
+def _set_rng_state(state: dict) -> None:
+    random.setstate(state["python"])
+    torch.set_rng_state(state["torch"])
+    if state["cuda"] and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["cuda"])
+
+
+async def _run_step(scheduler, engine, step: int) -> tuple:
+    """(StepResult, step metrics) of one step."""
+    rec = EventRecorder()
+    rec.begin_step(step)
+    if hasattr(engine, "merge_events"):  # the workers time themselves
+        result = await scheduler.run_step(step, EventRecorder())
+        engine.merge_events(rec)
+    else:
+        slots = asyncio.create_task(_sample_slots(rec, engine))
+        try:
+            result = await scheduler.run_step(step, rec)
+        finally:
+            slots.cancel()
+    rec.add_tokens(sum(len(r.token_ids) for grp in result.groups for r in grp))
+    rec.end_step(step)
+    return result, rec.step_metrics()[0]
+
+
+def _save_final(trainer, path: Path) -> None:
+    """Save the full model, with the adapter merged in under LoRA. The trainer ends here."""
+    if hasattr(trainer, "save_pretrained"):  # cluster: a worker holds the model
+        trainer.save_pretrained(path)
+        return
+    model = trainer.model
+    if hasattr(model, "merge_and_unload"):
+        model = model.merge_and_unload()
+    model.save_pretrained(path)
+
+
+async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None) -> dict:
+    source = make_source(cfg)
+    tasks = train_tasks(cfg, source)
+    seed = cfg.tasks.problem_seed if cfg.tasks.problem_seed is not None else cfg.run.seed
+    selector = Selector(cfg) if cfg.tasks.selector == "adaptive" else None
+
+    def make_sampler(selector=None):
+        return TrainSampler(source, tasks, cfg.tasks.languages, cfg.tasks.items_per_task, seed,
+                            cfg.tasks.held_out_tasks, selector=selector)
+
+    sampler = make_sampler(selector)
+    sets = eval_sets(cfg, source, tasks)
+    guards = make_guards(cfg.rewards, cfg.rollout.max_new_tokens)
+    tokenizer = load_tokenizer(cfg)
+    pool = engine = scheduler = None
+    try:
+        pool = RewardPool(source, cfg.rewards.timeout_seconds, "answer_tag" in cfg.rewards.guards)
+        engine, trainer = make_backends(cfg, tokenizer)
+        if saved:
+            trainer.load_state_dict(saved["trainer"])
+            engine.load_weights(trainer.version, trainer.weights())
+        start_gap = await agreement_check(cfg, engine, trainer, iter(make_sampler()))
+        startup_s = time.monotonic() - t_start - (saved["elapsed_s"] if saved else 0)
+
+        def counters() -> dict:
+            old = saved or {}
+            return {"reward_timeouts": old.get("reward_timeouts", 0) + pool.timeouts
+                    + getattr(engine, "reward_timeouts", 0),
+                    "reward_errors": old.get("reward_errors", 0) + pool.errors
+                    + getattr(engine, "reward_errors", 0)}
+
+        steps_path, eval_path = run_dir / "steps.jsonl", run_dir / "eval.jsonl"
+        records, evals, first = [], {}, 1
+        if saved:
+            first = saved["step"] + 1
+            records = _keep_until(steps_path, saved["step"])
+            rows = _keep_until(eval_path, saved["step"])
+            evals = {k: split_means([r for r in rows if r["step"] == k])
+                     for k in sorted({r["step"] for r in rows})}
+            sampler.load_state_dict(saved["sampler"])
+            if selector:
+                selector.load_state_dict(saved["selector"])
+        kind = CarryoverScheduler if cfg.mode == "carryover" else StrictScheduler
+        scheduler = kind(cfg, engine, trainer, iter(sampler), partial(score_group, pool, guards))
+        if saved:
+            scheduler.load_state_dict(saved["scheduler"])
+            _set_rng_state(saved["rng"])
+        for step in range(first, cfg.run.steps + 1):
+            result, metrics = await _run_step(scheduler, engine, step)
+            if selector:
+                for grp in result.groups:
+                    selector.update(grp[0].problem, [r.reward for r in grp])
+            records.append({**_step_record(cfg, step, result, len(scheduler.queue)),
+                            **counters(), **metrics})
+            _append(steps_path, records[-1:])
+            if step == cfg.run.steps and cfg.mode == "carryover":
+                await scheduler.drain()
+            if step % cfg.eval.every_steps == 0 or step == cfg.run.steps:
+                rows = await evaluate(cfg, engine, pool, sets, step)
+                _append(eval_path, [{**r, "rerun": False} for r in rows])
+                evals[step] = split_means(rows)
+            if step % cfg.cluster.checkpoint_every_steps == 0:
+                save_checkpoint(run_dir, step, {
+                    "step": step, "trainer": trainer.state_dict(),
+                    "scheduler": scheduler.state_dict(), "sampler": sampler.state_dict(),
+                    "selector": selector.state_dict() if selector else None,
+                    "rng": _rng_state(), "elapsed_s": time.monotonic() - t_start, **counters()})
+        _save_final(trainer, run_dir / "final")
+        tokenizer.save_pretrained(run_dir / "final")
+        rewards = [r["reward_mean"] for r in records[-20:]]
+        return {"metrics": records, "n_gpus": getattr(engine, "world", 1), "startup_s": startup_s,
+                "agreement_check_gap": start_gap,
+                "reward_mean_last20": sum(rewards) / len(rewards), **counters(),
+                "problem_seed": seed, "train_tasks": tasks, "eval_accuracy": evals}
+    finally:
+        if scheduler:
+            scheduler.close()
+        if hasattr(engine, "close"):
+            engine.close()
+        if pool:
+            pool.close()
+
+
+def train(cfg, resume=None) -> Path:
+    """Run training; write steps.jsonl, gpu.jsonl, eval.jsonl, summary.json under the run dir.
+    `resume` is a run dir: training goes on there from its last checkpoint."""
+    check_implemented(cfg)
+    saved, elapsed = None, 0.0
+    if resume is not None:
+        saved = load_checkpoint(resume)
+        if saved is None:
+            raise FileNotFoundError(f"no checkpoint under {resume}")
+        resume, elapsed = Path(resume).resolve(), saved["elapsed_s"]
+        cfg.run.output_dir, cfg.run.name = str(resume.parent), resume.name
+    t_start = time.monotonic() - elapsed  # wall clock includes the time before the checkpoint
+    run_dir = Path(cfg.run.output_dir) / cfg.run.name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if saved is None:
+        for name in ("steps.jsonl", "eval.jsonl"):
+            (run_dir / name).write_text("", encoding="utf-8")
+        (run_dir / "events.jsonl").unlink(missing_ok=True)
+        for old in (run_dir / "checkpoints").glob("step_*.pt"):  # of an earlier run
+            old.unlink()
+    (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg.model_dump(), sort_keys=False),
+                                         encoding="utf-8")
+    nvml = NvmlSampler(run_dir / "gpu.jsonl")
+    nvml.start(elapsed)
+    try:
+        out = asyncio.run(_train(cfg, run_dir, t_start, saved))
+    finally:
+        samples = nvml.stop()
+    wall = time.monotonic() - t_start
+    n_gpus = out.pop("n_gpus") if torch.cuda.is_available() else 0
+    seeds = eval_seeds(cfg.eval.seeds_per_task)
+    write_json(run_dir / "summary.json", {
+        **run_summary(out.pop("metrics"), n_gpus, wall),
+        **out,
+        "seeds": {"run": cfg.run.seed, "problems": out["problem_seed"],
+                  "eval_first": seeds[0] if seeds else None,
+                  "eval_last": seeds[-1] if seeds else None},
+        "git_commit": _git_commit(),
+        "nvml_unavailable": nvml.unavailable,
+        **nvml_summary(samples),
+        "config": cfg.model_dump(),
+    })
+    return run_dir

@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+from typing import Protocol
+
+TRAIN_SEED_MAX = 999_999_999
+EVAL_SEED_START = 1_000_000_000
+
+
+@dataclass(frozen=True)
+class Problem:
+    task: str
+    seed: int
+    language: str
+    difficulty: int
+    prompt: str
+    system: str | None = None  # system message, if the task source has one
+
+
+class TaskSource(Protocol):
+    def tasks(self) -> list[str]: ...
+
+    def languages(self, task: str) -> list[str]: ...
+
+    def build(self, task: str, seed: int, language: str, difficulty: int) -> Problem: ...
+
+    def score(self, problem: Problem, answer: str) -> float: ...
+
+
+def check_train(task: str, seed: int, held_out: list[str]) -> None:
+    """Raise unless (task, seed) may be used for training."""
+    if task in held_out:
+        raise ValueError(f"task {task!r} is held out: never used for training, in any language")
+    if not 0 <= seed <= TRAIN_SEED_MAX:
+        raise ValueError(f"seed {seed} is not a training seed (0..{TRAIN_SEED_MAX})")
+
+
+def eval_seeds(n: int) -> list[int]:
+    return [EVAL_SEED_START + k for k in range(n)]
+
+
+def task_languages(source: TaskSource, task: str, languages: list[str]) -> list[str]:
+    """The configured languages the task has, sorted; `[all]` means every one it has."""
+    have = source.languages(task)
+    ls = sorted(have if languages == ["all"] else set(have) & set(languages))
+    if not ls:
+        raise ValueError(f"task {task!r} has none of the languages {languages}")
+    return ls
+
+
+class TrainSampler:
+    """Training problems in a fixed order, as the pilot's `arm_rows("multi", ...)`.
+
+    Pass `e` covers `items` problems per task: seeds `seed + e*items + i`, the (task, i) keys
+    shuffled with `Random(seed + e)`, and the language of (task, i) is the task's languages in
+    sorted order, round-robin over i with an offset of the task's position. The (task, seed,
+    difficulty) sequence depends on `seed`, `tasks` and `items` only, never on the languages.
+
+    With a `selector`, each problem of that order is kept with its bucket's weight as probability
+    and passed over otherwise. The draw depends on `seed` and the position only, so the position
+    is the whole state (the selector saves its own). `iter()` starts from the beginning, or from
+    the loaded position; `state_dict()` follows the iterator used last.
+    """
+
+    def __init__(self, source: TaskSource, tasks: list[str], languages: list[str],
+                 items: int, seed: int, held_out: list[str], selector=None) -> None:
+        for t in tasks:
+            check_train(t, seed, held_out)
+        self.source, self.tasks, self.items, self.seed = source, tasks, items, seed
+        self.held_out, self.selector = held_out, selector
+        self._start = self._position = 0
+        self.langs = {t: task_languages(source, t, languages) for t in tasks}
+
+    def state_dict(self) -> dict:
+        return {"position": self._position}
+
+    def load_state_dict(self, state: dict) -> None:
+        self._start = self._position = state["position"]
+
+    def __iter__(self):
+        self._position = self._start
+        return self._problems(self._start)
+
+    def _keep(self, position: int, bucket: tuple) -> bool:
+        if self.selector is None:
+            return True
+        draw = random.Random(f"{self.seed}:{position}").random()
+        return draw < self.selector.weight(bucket)
+
+    def _problems(self, start: int):
+        size = len(self.tasks) * self.items
+        e, skip = divmod(start, size)
+        while True:
+            keys = [(t, i) for t in self.tasks for i in range(self.items)]
+            random.Random(self.seed + e).shuffle(keys)
+            for k in range(skip, size):
+                t, i = keys[k]
+                g = e * self.items + i
+                seed = self.seed + g
+                check_train(t, seed, self.held_out)
+                ls = self.langs[t]
+                lang = ls[(g + self.tasks.index(t)) % len(ls)]
+                position = e * size + k
+                if self._keep(position, (t, 0, lang)):
+                    self._position = position + 1
+                    yield self.source.build(t, seed, lang, 0)
+            e, skip = e + 1, 0

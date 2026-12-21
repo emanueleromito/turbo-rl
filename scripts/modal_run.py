@@ -1,0 +1,173 @@
+"""One arm of the turbo-rl comparison on Modal, one seed per call.
+
+This costs money. Nothing here runs unless you call `modal run`.
+
+    modal run --detach scripts/modal_run.py --arm A --seed 1         # pilot GRPO (TRL), profiled
+    modal run --detach scripts/modal_run.py --arm B --seed 1         # turbo-rl strict
+    modal run --detach scripts/modal_run.py --arm C --seed 1         # turbo-rl carryover
+    modal run --detach scripts/modal_run.py --arm sync --seed 1      # turbo-rl, synchronous
+    modal run --detach scripts/modal_run.py --arm B-lora --seed 1    # strict with LoRA: C's control
+    modal run --detach scripts/modal_run.py --arm adaptive --seed 1  # strict, adaptive selector
+    modal run --detach scripts/modal_run.py --arm B --gpus 2         # goes to armB2-s1
+    modal run --detach scripts/modal_run.py --arm gpu-test           # tests/test_gpu.py
+    modal volume get turbo-rl-runs /runs/armA-s1 _local/modal_runs
+
+The image is the pilot's (rlvr-taskgen `experiments/multilingual-rl/code/modal_train.py`) plus this
+repo, and is the same for every arm. Results go to the `turbo-rl-runs` volume under
+/runs/arm<arm><gpus if more than 1>-s<seed>/; `times.json` there keeps model
+download, training and each eval apart.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import modal
+
+REMOTE = "/root/turbo-rl"
+REMOTE_TASKGEN = "/root/rlvr-taskgen"
+_here = Path(__file__).resolve().parents
+_local = len(_here) > 1 and (_here[1] / "src" / "turbo_rl").is_dir()
+ROOT = _here[1] if _local else Path(REMOTE)  # in the container this file sits in /root
+TASKGEN = ROOT.parent / "rlvr-taskgen" if _local else Path(REMOTE_TASKGEN)
+
+# Copied from the pilot's modal_train.py, unchanged.
+VLLM_VERSION = "0.35.0"
+TRL_VERSION = "1.20.0"
+FASTTEXT = "fasttext-wheel==0.9.2"
+GPU = "L4"
+BASE = ("Qwen/Qwen3-0.6B-Base", "da87bfb608c14b7cf20ba1ce41287e8de496c0cd")
+LID_URL = "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin"
+IGNORE = ["_local", ".git", "**/__pycache__", ".claude", ".venv", "runs"]
+
+CONFIGS = {"B": "configs/pilot_strict.yaml", "C": "configs/pilot_carryover.yaml",
+           "sync": "configs/pilot_sync.yaml", "B-lora": "configs/pilot_strict.yaml",
+           "adaptive": "configs/pilot_strict.yaml"}
+CHANGES = {"B-lora": {"model": {"lora": {"enabled": True, "rank": 32, "alpha": 64}}},
+           "adaptive": {"tasks": {"selector": "adaptive"}}}
+PILOT_TRAIN = ["--arm", "multi", "--max-steps", "200", "--n-items", "240", "--seed", "42",
+               "--min-reasoning-chars", "50", "--mask-truncated"]
+EVAL_COMMON = ["--seed", "42", "--max-tokens", "1024"]
+PILOT_EVALS = {
+    "eval": ["--n", "30", "--languages", "all", *EVAL_COMMON],
+    "eval_heldout": ["--n", "30", "--languages", "all", "--tasks", "heldout", *EVAL_COMMON],
+    "eval_gsm8kx": ["--n", "250", *EVAL_COMMON],
+}
+
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install(f"vllm=={VLLM_VERSION}", f"trl=={TRL_VERSION}", FASTTEXT)
+    .add_local_dir(TASKGEN, REMOTE_TASKGEN, copy=True, ignore=IGNORE)
+    .run_commands(f"pip install -e {REMOTE_TASKGEN}")
+    .add_local_dir(ROOT, REMOTE, copy=True, ignore=IGNORE)
+    .run_commands(f"pip install -e '{REMOTE}[dev]'")
+)
+volume = modal.Volume.from_name("turbo-rl-runs", create_if_missing=True)
+app = modal.App("turbo-rl", image=image)
+
+
+def _sh(cmd: list[str], env: dict, cwd: str | None = None) -> int:
+    proc = subprocess.Popen(cmd, env=env, cwd=cwd)
+    while True:  # commit every 2 minutes so partial output survives a stop
+        try:
+            rc = proc.wait(timeout=120)
+            break
+        except subprocess.TimeoutExpired:
+            volume.commit()
+    volume.commit()
+    return rc
+
+
+def _override(src: Path, dst: Path, name: str, seed: int, model: str, changes: dict) -> None:
+    import yaml
+
+    cfg = yaml.safe_load(src.read_text(encoding="utf-8")) or {}
+    if cfg.get("model", {}).get("name", BASE[0]) != BASE[0]:
+        raise SystemExit(f"{src} names a model other than {BASE[0]}")
+    cfg.setdefault("run", {}).update(name=name, seed=seed, output_dir="/vol/runs")
+    # pinned local snapshot instead of a hub name; a revision would not apply to a local path
+    cfg.setdefault("model", {}).update(name=model, revision=None)
+    for section, values in changes.items():
+        cfg.setdefault(section, {}).update(values)
+    dst.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+
+@app.function(gpu=GPU, volumes={"/vol": volume}, timeout=6 * 3600)
+def run(arm: str, seed: int, gpus: int = 1) -> str:
+    import os
+    import urllib.request
+
+    from huggingface_hub import snapshot_download
+
+    os.environ["HF_HOME"] = "/vol/hf"
+    env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+           "PYTHONPATH": f"{REMOTE_TASKGEN}:{REMOTE_TASKGEN}/envs/rlvr_taskgen_env"}
+    t0 = time.time()
+    base = snapshot_download(BASE[0], revision=BASE[1])
+    times = {"startup_s": round(time.time() - t0)}
+    if arm == "gpu-test":
+        env["TURBO_RL_TEST_MODEL"] = base
+        rc = _sh(["python", "-m", "pytest", "tests/test_gpu.py", "-q", "-rs"], env, cwd=REMOTE)
+        if rc:
+            raise RuntimeError(f"gpu-test exited with {rc}")
+        return "gpu-test passed"
+
+    name = f"arm{arm}{gpus if gpus > 1 else ''}-s{seed}"
+    out = Path("/vol/runs") / name
+    out.mkdir(parents=True, exist_ok=True)
+
+    code = f"{REMOTE_TASKGEN}/experiments/multilingual-rl/code"
+    t0 = time.time()
+    if arm == "A":
+        train = ["python", f"{code}/train_grpo.py", "--model", base, "--out", str(out / "train"),
+                 *PILOT_TRAIN, "--train-seed", str(seed)]
+        rc = _sh(["turbo-rl", "profile", "--name", name, "--output-dir", "/vol/runs", "--",
+                  *train], env)
+    else:
+        cfg = Path("/tmp") / f"{name}.yaml"
+        _override(Path(REMOTE) / CONFIGS[arm], cfg, name, seed, base, CHANGES.get(arm, {}))
+        rc = _sh(["turbo-rl", "train", str(cfg)], env, cwd=REMOTE)
+    times["train_s"] = round(time.time() - t0)
+    if rc:
+        (out / "times.json").write_text(json.dumps(times) + "\n")
+        volume.commit()
+        raise RuntimeError(f"{name}: training exited with {rc}")
+
+    # The pilot's three evals, as in its modal_train.py, on every arm's final weights.
+    weights = out / "train" / "model" if arm == "A" else out / "final"
+    model = str(weights)
+    try:
+        lid = Path("/vol/lid.176.bin")
+        t0 = time.time()
+        if not lid.exists():
+            urllib.request.urlretrieve(LID_URL, lid)
+        times["lid_download_s"] = round(time.time() - t0)
+        for ev, args in PILOT_EVALS.items():
+            t0 = time.time()
+            if ev == "eval_gsm8kx":  # eval_gsm8kx.py downloads GSM8K-X into --data itself
+                cmd = ["python", f"{code}/eval_gsm8kx.py", "--data", "/vol/gsm8kx"]
+            else:
+                cmd = ["python", f"{code}/eval_lang_gap.py", "--lid", str(lid)]
+            rc = _sh([*cmd, "--model", model, "--out", str(out / ev), *args], env)
+            times[f"{ev}_s"] = round(time.time() - t0)
+            if rc:
+                raise RuntimeError(f"{name}: {ev} exited with {rc}")
+        shutil.rmtree(weights)  # as the pilot: weights are not kept
+    finally:
+        (out / "times.json").write_text(json.dumps(times) + "\n")
+        volume.commit()
+    return f"{name}: {times}"
+
+
+@app.local_entrypoint()
+def main(arm: str, seed: int = 1, gpus: int = 1):
+    if arm not in ("A", "gpu-test", *CONFIGS):
+        raise SystemExit(f"--arm must be A, gpu-test, {', '.join(CONFIGS)}")
+    if gpus > 1 and arm not in CONFIGS:
+        raise SystemExit(f"arm {arm} runs on one GPU")
+    fn = run if gpus == 1 else run.with_options(gpu=f"{GPU}:{gpus}")
+    print(fn.remote(arm, seed, gpus))

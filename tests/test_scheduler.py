@@ -1,0 +1,356 @@
+"""Schedulers on a virtual clock with a scripted engine, then with the real trainer."""
+
+import asyncio
+import copy
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from conftest import make_model
+from turbo_rl.config import Config
+from turbo_rl.engine.base import Rollout
+from turbo_rl.profiler.events import EventRecorder
+from turbo_rl.scheduler import CarryoverScheduler, StrictScheduler, request_seed
+from turbo_rl.tasks.base import Problem
+from turbo_rl.trainer.ddp import Trainer
+
+SIZE = 4
+
+
+class VirtualLoop(asyncio.SelectorEventLoop):
+    """Time jumps to the next timer. Executor calls run in the loop, `cost[name]` seconds after
+    they are submitted, so every run is deterministic."""
+
+    def __init__(self):
+        super().__init__()
+        self.now, self.cost = 0.0, {}
+        select = self._selector.select
+
+        def jump(timeout=None):
+            events = select(0)
+            if not events:
+                assert timeout is not None, "deadlock: nothing left to wait for"
+                self.now += timeout
+            return events
+
+        self._selector.select = jump
+
+    def time(self):
+        return self.now
+
+    def run_in_executor(self, executor, fn, *args):
+        future = self.create_future()
+
+        def run():
+            try:
+                future.set_result(fn(*args))
+            except Exception as e:
+                future.set_exception(e)
+
+        self.call_later(self.cost.get(getattr(fn, "__name__", ""), 0.0), run)
+        return future
+
+
+class FakeEngine:
+    """Each group takes `latency(problem)` seconds, or one latency per sibling if it is a list.
+    One token is decoded per 1/`rate` seconds."""
+
+    def __init__(self, latency, max_slots, rate=1):
+        self.latency, self.max_slots, self.rate = latency, max_slots, rate
+        self.version, self.loaded = 0, {0}
+        self.running, self.launched, self.cancelled, self.log = {}, [], [], []
+
+    async def generate(self, problem, n, group_id, seed, greedy=False, max_new_tokens=None):
+        assert group_id not in self.launched, "group id reused"
+        self.launched.append(group_id)
+        lat = self.latency(problem)
+        lats = lat if isinstance(lat, list) else [lat] * n
+        loop = asyncio.get_running_loop()
+        start, stop, version = loop.time(), asyncio.Event(), self.version
+        self.running[group_id] = (start, lats, stop)
+        try:
+            await asyncio.wait_for(stop.wait(), max(lats))
+        except TimeoutError:
+            pass
+        del self.running[group_id]
+        assert version in self.loaded, "weights unloaded under a running group"
+        spent = loop.time() - start
+        return [self._answer(problem, group_id, version, min(x, spent), x <= spent + 1e-6)
+                for x in lats]
+
+    def _answer(self, problem, gid, version, latency, done):
+        n = int(latency * self.rate) if not done else max(int(latency * self.rate), 1)
+        return Rollout(problem, gid, [5] * n, [-1.0] * n, "x", version,
+                       "stop" if done else "cancelled", in_loss=n > 0)
+
+    def cancel(self, group_id):
+        self.cancelled.append(group_id)
+        self.running[group_id][2].set()
+
+    def progress(self, group_id):
+        start, lats, _ = self.running[group_id]
+        spent = asyncio.get_running_loop().time() - start
+        return [(int(min(x, spent) * self.rate), x <= spent + 1e-6) for x in lats]
+
+    def busy_slots(self):
+        now = asyncio.get_running_loop().time()
+        return sum(now - start < x - 1e-6 for start, lats, _ in self.running.values() for x in lats)
+
+    def load_weights(self, version, weights):
+        self.version = version
+        self.loaded.add(version)
+        self.log.append(set(self.loaded))
+
+    def unload_version(self, version):
+        self.loaded.remove(version)
+
+
+class FakeTrainer:
+    def __init__(self):
+        self.version, self.calls, self.pending = 0, [], []
+
+    def accumulate(self, rollouts, advantages):
+        self.calls.append(("accumulate", asyncio.get_running_loop().time()))
+        self.pending += rollouts
+
+    def finish_step(self):
+        self.calls.append(("finish_step", asyncio.get_running_loop().time()))
+        self.pending = []
+        self.version += 1
+        return {}
+
+    def step(self, rollouts, advantages):
+        self.calls.append(("step", asyncio.get_running_loop().time()))
+        self.version += 1
+        return {}
+
+    def weights(self):
+        return {}
+
+
+def _problems():
+    i = 0
+    while True:
+        yield Problem("t", i, "en", 0, str(i))
+        i += 1
+
+
+def _score(group):
+    for k, r in enumerate(group):
+        r.reward = float(k % 2) if r.finish_reason == "stop" else 0.0
+        r.in_loss = r.in_loss and r.finish_reason != "length"
+
+
+def _cfg(mode="strict", need=4, **over):
+    rollout = {"group_size": SIZE, "prompts_per_step": need, "over_request": 1.0,
+               "long_queue": False}
+    train = {"tail_fill": over.pop("tail_fill", False)}
+    return Config.model_validate({"mode": mode, "rollout": {**rollout, **over}, "train": train})
+
+
+def _run(cfg, engine, trainer, steps, cost=None, state=None, problems=None):
+    """Results of `steps` steps, the scheduler, and the saved state."""
+    loop = VirtualLoop()
+    loop.cost = cost or {}
+
+    async def main():
+        cls = CarryoverScheduler if cfg.mode == "carryover" else StrictScheduler
+        sched = cls(cfg, engine, trainer, problems or _problems(), _score)
+        out = []
+        for step in range(1, steps + 1):
+            rec = EventRecorder(clock=loop.time)
+            rec.begin_step(step)
+            out.append(await sched.run_step(step, rec))
+            rec.end_step(step)
+            out[-1].time = loop.time()
+        if cfg.mode == "carryover":
+            await sched.drain()
+        return out, sched, sched.state_dict()
+
+    try:
+        return loop.run_until_complete(main())
+    finally:
+        loop.close()
+
+
+def _seeds(result):
+    return [g[0].problem.seed for g in result.groups]
+
+
+# -- strict ----------------------------------------------------------------------------------
+
+def test_all_off_is_the_synchronous_loop():
+    trainer = FakeTrainer()
+    engine = FakeEngine(lambda p: 1 + p.seed % 3, 16)
+    out, _, state = _run(_cfg(), engine, trainer, 3)
+    assert [_seeds(r) for r in out] == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+    assert [c for c, _ in trainer.calls] == ["step"] * 3
+    assert engine.cancelled == [] and state["queue"] == []
+    assert [r.version for r in out] == [0, 1, 2]
+
+
+def test_over_request_long_queue_trains_every_prompt_once():
+    # every fifth prompt is slow, so each over-requested step cancels exactly it
+    engine = FakeEngine(lambda p: 50 if p.seed % 5 == 0 else 1 + p.seed % 5, 20)
+    out, _, state = _run(_cfg(over_request=1.25, long_queue=True), engine, FakeTrainer(), 5)
+    assert [r.cancelled_groups for r in out] == [1, 1, 1, 1, 0]
+    assert _seeds(out[4]) == [0, 5, 10, 15]  # the long queue runs as one step
+    assert [r.time for r in out] == [5, 10, 15, 20, 70]
+    trained = [s for r in out for s in _seeds(r)]
+    assert sorted(trained) == list(range(20)) and state["queue"] == []
+
+
+def test_over_request_without_long_queue_keeps_cancelled_prompts():
+    engine = FakeEngine(lambda p: 50 if p.seed == 0 else 1 + p.seed % 5, 20)
+    out, _, state = _run(_cfg(over_request=1.25), engine, FakeTrainer(), 6)
+    trained = [s for r in out for s in _seeds(r)]
+    left = [p["seed"] for p in state["queue"]]
+    assert len(trained) == 24 and sorted(trained + left) == list(range(25))
+
+
+def test_groups_finishing_together_close_the_step_once():
+    out, _, state = _run(_cfg(over_request=1.5, long_queue=True),
+                         FakeEngine(lambda p: 1, 24), FakeTrainer(), 1)
+    assert len(out[0].groups) == 4 and len(state["queue"]) == 2
+
+
+def test_tail_fill_waits_for_half_the_groups_and_free_slots():
+    trainer = FakeTrainer()
+    engine = FakeEngine(lambda p: [1, 2, 3, 10][p.seed], 16)
+    out, _, _ = _run(_cfg(tail_fill=True), engine, trainer, 1)
+    times = [t for c, t in trainer.calls if c == "accumulate"]
+    # at t=2 half the groups are there but 8 of 16 slots are busy; at t=3 only 4 are
+    assert all(t == pytest.approx(3, abs=0.2) for t in times[:-1]) and len(times) > 1
+    assert times[-1] == pytest.approx(10)
+    assert [c for c, _ in trainer.calls if c != "accumulate"] == ["finish_step"]
+    assert trainer.calls[-1][0] == "finish_step"
+    assert out[0].stats()["tail_filled_groups"] == 3
+
+
+def test_tail_fill_starts_late_when_slots_stay_busy():
+    trainer = FakeTrainer()
+    _run(_cfg(tail_fill=True), FakeEngine(lambda p: 5, 16), trainer, 1)
+    assert all(t == pytest.approx(5) for _, t in trainer.calls)
+
+
+def test_straggler_stop():
+    # 40 slots: at most 2 answers may be stopped in the step
+    slow = {0: [1, 1, 1, 90], 1: [1, 1, 90, 90], 2: [1, 1, 1, 80], 3: [1, 1, 1, 60]}
+    engine = FakeEngine(lambda p: slow[p.seed], 40)
+    out, _, _ = _run(_cfg(straggler_stop=True), engine, FakeTrainer(), 1)
+    assert engine.cancelled == [], "under 128 tokens nothing is stopped"
+    engine = FakeEngine(lambda p: slow[p.seed], 40, rate=10)
+    out, _, _ = _run(_cfg(straggler_stop=True), engine, FakeTrainer(), 1)
+    assert engine.cancelled == [1, 3]  # group 2 has two open siblings; the cap stops group 4
+    assert out[0].stats()["stopped_answers"] == 2 and len(out[0].groups) == 4
+    stopped = [r for g in out[0].groups for r in g if r.finish_reason == "cancelled"]
+    assert len(stopped) == 2  # trained on up to their last token, with reward 0
+    assert all(r.reward == 0 and r.in_loss and r.token_ids for r in stopped)
+    _run(_cfg(), engine := FakeEngine(lambda p: slow[p.seed], 40, rate=10), FakeTrainer(), 1)
+    assert engine.cancelled == []  # off by default
+
+
+def test_errors_stop_the_step():
+    class Broken(FakeEngine):
+        async def generate(self, problem, n, *args, **kw):
+            if problem.seed == 2:
+                raise RuntimeError("engine died")
+            return await super().generate(problem, n, *args, **kw)
+
+    for cfg in (_cfg(tail_fill=True, straggler_stop=True), _cfg("carryover")):
+        with pytest.raises(RuntimeError, match="engine died"):
+            _run(cfg, Broken(lambda p: 5, 16), FakeTrainer(), 1)
+
+
+def test_saved_queue_continues():
+    engine = FakeEngine(lambda p: 50 if p.seed == 0 else 1, 20)
+    _, sched, state = _run(_cfg(over_request=1.25, long_queue=True), engine, FakeTrainer(), 1)
+    sched.load_state_dict(state)
+    assert [p.seed for p in sched.queue] == [0] and sched.queue[0] == next(_problems())
+    assert sched.next_gid == state["next_gid"] == 6
+
+
+def test_request_seed():
+    assert request_seed(1, 2, 3) == request_seed(1, 2, 3) != request_seed(1, 2, 4)
+    assert 0 <= request_seed(1, 2, 3) < 2**63
+
+
+# -- carry-over ------------------------------------------------------------------------------
+
+def test_carryover_trains_while_decoding_and_requeues_stale_groups():
+    # prompt 0 needs far longer than one update, whenever it runs
+    engine = FakeEngine(lambda p: 40 if p.seed == 0 else 2 + p.seed % 3, 24)
+    trainer = FakeTrainer()
+    steps = 8
+    out, _, state = _run(_cfg("carryover", over_request=1.5), engine, trainer, steps,
+                         cost={"step": 1})
+    assert [r.version for r in out] == list(range(steps))
+    for r in out:
+        assert len(r.groups) == 4
+        assert all(r.version - x.version in (0, 1) for g in r.groups for x in g)
+    assert any(x.version < r.version for r in out for g in r.groups for x in g)
+    assert sum(r.stale_groups for r in out) >= 1
+    trained = [s for r in out for s in _seeds(r)]
+    left = [p["seed"] for p in state["queue"]]
+    seen = trained + left
+    assert len(set(seen)) == len(seen) and sorted(seen) == list(range(len(seen)))
+    assert 0 in left
+    assert all(len(v) <= 2 for v in engine.log)  # never more than two weight versions
+
+
+def test_carryover_refills_during_the_update():
+    engine = FakeEngine(lambda p: 1 + p.seed % 4, 24)
+    launches = []
+    generate = engine.generate
+
+    async def spy(problem, *args, **kw):
+        launches.append(asyncio.get_running_loop().time())
+        return await generate(problem, *args, **kw)
+
+    engine.generate = spy
+    trainer = FakeTrainer()
+    _run(_cfg("carryover", over_request=1.5), engine, trainer, 2, cost={"step": 3})
+    # `calls` holds the end of each 3 s update
+    first_end = trainer.calls[0][1]
+    assert any(first_end - 3 < t < first_end for t in launches)
+
+
+# -- real trainer ----------------------------------------------------------------------------
+
+def test_tail_fill_update_equals_a_normal_step(tokenizer):
+    """Same groups, same weights after the update, accumulated in pieces or not."""
+    base = make_model(tokenizer)
+    text = [tokenizer.encode(x) for x in ("one two", "three", "4 5 6 7", "eight nine")]
+
+    def answers(problem, gid, version):
+        return [Rollout(problem, gid, ids, [-5.0] * len(ids), "", version, "stop")
+                for ids in text[gid % 4:] + text[: gid % 4]]
+
+    class Engine(FakeEngine):
+        async def generate(self, problem, n, group_id, *args, **kw):
+            await super().generate(problem, n, group_id, *args, **kw)
+            return answers(problem, group_id, self.version)
+
+    weights, pieces = [], []
+    for tail in (False, True):
+        cfg = _cfg(tail_fill=tail)
+        cfg.train.learning_rate = 1e-2
+        cfg.train.micro_batch = 1  # same forward batches both ways: bf16 rounding depends on them
+        trainer = Trainer(cfg, tokenizer, model=copy.deepcopy(base))
+        spy = SimpleNamespace(sizes=[])
+        accumulate = trainer.accumulate
+
+        def counted(*args, spy=spy, accumulate=accumulate):
+            spy.sizes.append(len(args[0]) // SIZE)
+            return accumulate(*args)
+
+        trainer.accumulate = counted
+        out, _, _ = _run(cfg, Engine(lambda p: [1, 2, 3, 10][p.seed % 4], 16), trainer, 2)
+        pieces.append((spy.sizes, out[0].stats()["tail_filled_groups"]))
+        weights.append({k: v.clone() for k, v in trainer.model.state_dict().items()})
+    assert pieces == [([4, 4], 0), ([2, 1, 1] * 2, 3)]  # groups per call
+    start = base.state_dict()
+    assert any(not torch.equal(start[k], v) for k, v in weights[0].items())
+    for k, v in weights[0].items():
+        assert torch.equal(weights[1][k], v)

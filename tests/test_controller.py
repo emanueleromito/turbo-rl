@@ -1,0 +1,221 @@
+"""Training runs end to end on CPU: tiny model, JSONL tasks, hf backend."""
+
+import json
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+from safetensors.torch import load_file
+from typer.testing import CliRunner
+
+from conftest import write_jsonl
+from turbo_rl.cli import app
+from turbo_rl.config import Config, load_config
+from turbo_rl.controller import check_implemented, request_seed
+from turbo_rl.tasks.base import eval_seeds
+
+ROOT = Path(__file__).resolve().parents[1]
+runner = CliRunner()
+
+
+def _config(tmp_path, model_dir, **check):
+    data = write_jsonl(tmp_path / "tasks.jsonl", ["add", "sub", "mul"], ["en", "it"],
+                       list(range(8)) + eval_seeds(2))
+    cfg = {
+        "run": {"name": "smoke", "seed": 3, "steps": 3, "output_dir": str(tmp_path / "runs")},
+        "model": {"name": str(model_dir), "dtype": "bf16"},
+        "rollout": {"backend": "hf", "group_size": 4, "prompts_per_step": 2,
+                    "max_new_tokens": 12, "over_request": 1.0, "long_queue": False},
+        "train": {"learning_rate": 1e-3, "warmup_steps": 1, "micro_batch": 4,
+                  "tail_fill": False},
+        "tasks": {"source": "jsonl", "path": str(data), "languages": ["all"],
+                  "held_out_tasks": ["mul"], "items_per_task": 4, "problem_seed": 0},
+        "rewards": {"min_working_chars": 0},
+        "eval": {"every_steps": 2, "seeds_per_task": 2, "max_new_tokens": 6},
+        "check": {"agreement_samples": 8, "agreement_max_gap": 10.0, **check},
+    }
+    path = tmp_path / "cfg.yaml"
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return path
+
+
+def _edit(path, name, **sections):
+    """A copy of a config under another run name, with some keys changed."""
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    cfg["run"]["name"] = name
+    for section, values in sections.items():
+        if isinstance(values, dict):
+            cfg.setdefault(section, {}).update(values)
+        else:
+            cfg[section] = values
+    out = path.with_name(f"{name}.yaml")
+    out.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return out
+
+
+def _weights(run):
+    return load_file(run / "final" / "model.safetensors")
+
+
+def _lines(path):
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def test_pilot_configs():
+    for name in ("sync", "strict", "carryover"):
+        check_implemented(load_config(ROOT / "configs" / f"pilot_{name}.yaml"))
+
+
+def test_bad_settings_fail_at_start(tmp_path):
+    path = tmp_path / "x.yaml"
+    path.write_text(yaml.safe_dump({"run": {"output_dir": str(tmp_path)},
+                                    "logging": {"wandb": True}}), encoding="utf-8")
+    res = runner.invoke(app, ["train", str(path)])
+    assert res.exit_code == 2 and "wandb is not implemented" in res.output
+    assert not (tmp_path / "example").exists()
+    with pytest.raises(ValueError, match="carryover needs model.lora"):
+        check_implemented(Config(mode="carryover"))
+    res = runner.invoke(app, ["train", str(ROOT / "configs" / "pilot_sync.yaml"),
+                              "--resume", str(tmp_path)])
+    assert isinstance(res.exception, FileNotFoundError)
+
+
+def test_request_seed():
+    assert request_seed(1, 2, 3) == request_seed(1, 2, 3) != request_seed(1, 2, 4)
+    assert 0 <= request_seed(1, 2, 3) < 2**63
+
+
+def test_train_eval_report(tmp_path, model_dir):
+    path = _config(tmp_path, model_dir)
+    res = runner.invoke(app, ["train", str(path)])
+    assert res.exit_code == 0, res.output
+    run = tmp_path / "runs" / "smoke"
+    for name in ("steps.jsonl", "gpu.jsonl", "eval.jsonl", "summary.json", "config.yaml"):
+        assert (run / name).exists()
+    steps = _lines(run / "steps.jsonl")
+    assert [s["step"] for s in steps] == [1, 2, 3]
+    for s in steps:
+        assert isinstance(s["agreement_gap"], float) and s["weight_version"] == s["step"] - 1
+        assert len(s["prompts"]) == 2 and all(t != "mul" for t, _, _ in s["prompts"])
+        assert set(s["shares_pct"]["0"]) >= {"generate", "train", "sync", "idle"}
+    seen = [tuple(p) for s in steps for p in s["prompts"]]
+    assert len(set(seen)) == len(seen)  # one pass: no problem repeats
+    evals = _lines(run / "eval.jsonl")
+    assert sorted({r["step"] for r in evals}) == [2, 3]  # every 2 steps and at the end
+    assert {r["split"] for r in evals} == {"train_tasks", "held_out"}
+    assert sum(r["n"] for r in evals if r["step"] == 3) == 3 * 2 * 2  # tasks x langs x seeds
+    s = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert s["steps"] == 3 and s["seeds"]["eval_first"] == 1_000_000_000
+    assert set(s["eval_accuracy"]["3"]) == {"train_tasks", "held_out"}
+    assert (run / "final" / "config.json").exists()
+
+    res = runner.invoke(app, ["eval", str(run)])
+    assert res.exit_code == 0, res.output
+    rerun = [r for r in _lines(run / "eval.jsonl") if r["rerun"]]
+    final = [r for r in evals if r["step"] == 3]
+    assert [r["accuracy"] for r in rerun] == [r["accuracy"] for r in final]  # greedy, same weights
+
+    res = runner.invoke(app, ["report", str(run), "--target", "0.0"])
+    assert res.exit_code == 0, res.output
+    header, row = res.output.strip().splitlines()[-2:]
+    assert header.startswith("run\t") and row.startswith("smoke\t")
+
+
+def test_strict_mechanisms_end_to_end(tmp_path, model_dir):
+    path = _edit(_config(tmp_path, model_dir), "strict", run={"steps": 4},
+                 rollout={"over_request": 1.5, "long_queue": True, "straggler_stop": True},
+                 train={"tail_fill": True})
+    res = runner.invoke(app, ["train", str(path)], catch_exceptions=False)
+    assert res.exit_code == 0
+    steps = _lines(tmp_path / "runs" / "strict" / "steps.jsonl")
+    # 3 prompts asked for 2, one queued: after two such steps the queue holds a step of its own
+    assert [s["cancelled_groups"] for s in steps] == [1, 1, 0, 1]
+    assert [s["queued_prompts"] for s in steps] == [1, 2, 0, 1]
+    trained = [tuple(p) for s in steps for p in s["prompts"]]
+    assert len(trained) == len(set(trained)) == 8
+
+
+def test_carryover_end_to_end(tmp_path, model_dir):
+    path = _edit(_config(tmp_path, model_dir), "carry", mode="carryover", run={"steps": 5},
+                 model={"lora": {"enabled": True, "rank": 4, "alpha": 8}},
+                 rollout={"over_request": 1.5, "long_queue": True}, train={"tail_fill": True})
+    res = runner.invoke(app, ["train", str(path)], catch_exceptions=False)
+    assert res.exit_code == 0
+    steps = _lines(tmp_path / "runs" / "carry" / "steps.jsonl")
+    assert [s["weight_version"] for s in steps] == [0, 1, 2, 3, 4]
+    assert steps[0]["lagged_token_share"] == 0
+    assert all(0 <= s["lagged_token_share"] <= 1 for s in steps)
+    assert all(len(s["prompts"]) == 2 for s in steps)
+    # the final model has the adapter merged in, so it loads as a plain one
+    run = tmp_path / "runs" / "carry"
+    assert _weights(run).keys() == load_file(model_dir / "model.safetensors").keys()
+    assert runner.invoke(app, ["eval", str(run)], catch_exceptions=False).exit_code == 0
+
+
+@pytest.mark.parametrize("lora", [False, True])
+def test_resume_equals_uninterrupted(tmp_path, model_dir, monkeypatch, lora):
+    from turbo_rl import controller
+
+    base = _config(tmp_path, model_dir)
+    keys = {"run": {"steps": 5}, "tasks": {"selector": "adaptive"},
+            "cluster": {"checkpoint_every_steps": 2},
+            "model": {"lora": {"enabled": lora, "rank": 4, "alpha": 8}}}
+
+    def score(pool, guards, group):  # the tiny model never earns a real reward
+        for r in group:
+            r.reward = float(r.token_ids[0] % 2)
+
+    monkeypatch.setattr(controller, "score_group", score)
+    whole, cut = _edit(base, "whole", **keys), _edit(base, "cut", **keys)
+    assert runner.invoke(app, ["train", str(whole)], catch_exceptions=False).exit_code == 0
+
+    run_step = controller.StrictScheduler.run_step
+
+    async def killed(self, step, rec):
+        if step == 4:
+            raise RuntimeError("killed")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", killed)
+    assert "killed" in str(runner.invoke(app, ["train", str(cut)]).exception)
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", run_step)
+    runs = tmp_path / "runs"
+    before = _lines(runs / "cut" / "steps.jsonl")
+    assert [s["step"] for s in before] == [1, 2, 3]  # the checkpoint is of step 2
+    res = runner.invoke(app, ["train", str(cut), "--resume", str(runs / "cut")],
+                        catch_exceptions=False)
+    assert res.exit_code == 0
+
+    after = _lines(runs / "cut" / "steps.jsonl")
+    assert [s["step"] for s in after] == [1, 2, 3, 4, 5] and after[:2] == before[:2]
+    same = ("prompts", "reward_mean", "loss", "weight_version")
+    assert [[s[k] for k in same] for s in after] == [
+        [s[k] for k in same] for s in _lines(runs / "whole" / "steps.jsonl")]
+    a, b = _weights(runs / "whole"), _weights(runs / "cut")
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    start = load_file(model_dir / "model.safetensors")
+    assert any(not torch.equal(a[k], start[k]) for k in a)
+    assert _lines(runs / "whole" / "eval.jsonl") == _lines(runs / "cut" / "eval.jsonl")
+    summary = json.loads((runs / "cut" / "summary.json").read_text(encoding="utf-8"))
+    assert summary["steps"] == 5 and set(summary["eval_accuracy"]) == {"2", "4", "5"}
+
+
+def test_agreement_check_stops_run(tmp_path, model_dir):
+    res = runner.invoke(app, ["train", str(_config(tmp_path, model_dir, agreement_max_gap=0.0))])
+    assert res.exit_code != 0
+    assert "agreement check failed" in str(res.exception)
+    assert _lines(tmp_path / "runs" / "smoke" / "steps.jsonl") == []
+
+
+def test_eval_languages_narrows_eval_only(tmp_path, model_dir):
+    from turbo_rl.eval import eval_sets
+    from turbo_rl.tasks.jsonl import JsonlSource
+
+    cfg = load_config(_config(tmp_path, model_dir))
+    source = JsonlSource(cfg.tasks.path)
+    full = {s: len(p) for s, _, p in eval_sets(cfg, source, ["add", "sub"])}
+    cfg.eval.languages = ["it"]
+    sets = eval_sets(cfg, source, ["add", "sub"])
+    assert {s: len(p) for s, _, p in sets} == {s: n // 2 for s, n in full.items()}
+    assert {p.language for _, _, ps in sets for p in ps} == {"it"}

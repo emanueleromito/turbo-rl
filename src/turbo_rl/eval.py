@@ -1,0 +1,60 @@
+"""Evaluation: greedy decoding on evaluation seeds (>= 1e9) of the training and held-out tasks in
+every configured language, plus each benchmark file. The score is the checker's score of the
+<answer> tag text (0 without a tag), with no format bonus and no working-length guard.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import defaultdict
+from pathlib import Path
+
+from turbo_rl.tasks.base import eval_seeds, task_languages
+from turbo_rl.tasks.jsonl import JsonlSource
+
+
+def eval_sets(cfg, source, train_tasks: list[str]) -> list[tuple[str, object, list]]:
+    """(split, source, problems) for the training tasks, the held-out tasks and each benchmark."""
+    seeds = eval_seeds(cfg.eval.seeds_per_task)
+    langs = cfg.eval.languages or cfg.tasks.languages
+
+    def problems(tasks):
+        return [source.build(t, s, lang, 0) for t in tasks
+                for lang in task_languages(source, t, langs) for s in seeds]
+
+    out = [("train_tasks", source, problems(train_tasks))]
+    if cfg.tasks.held_out_tasks:
+        out.append(("held_out", source, problems(cfg.tasks.held_out_tasks)))
+    for path in cfg.eval.benchmarks:
+        bench = JsonlSource(path)
+        out.append((f"benchmark:{Path(path).stem}", bench, bench.problems()))
+    return out
+
+
+async def evaluate(cfg, engine, pool, sets, step: int) -> list[dict]:
+    """One row per (split, task, language): {step, split, task, language, n, accuracy}."""
+    max_new = cfg.eval.max_new_tokens or cfg.rollout.max_new_tokens
+    rows = []
+    gid = -1  # negative group ids never collide with training groups
+    for split, source, problems in sets:
+        jobs = []
+        for p in problems:
+            jobs.append(engine.generate(p, 1, gid, 0, greedy=True, max_new_tokens=max_new))
+            gid -= 1
+        texts = [g[0].text for g in await asyncio.gather(*jobs)]
+        scores = await asyncio.to_thread(pool.score, list(zip(problems, texts)), source)
+        cells = defaultdict(list)
+        for p, s in zip(problems, scores):
+            cells[(p.task, p.language)].append(s)
+        rows += [{"step": step, "split": split, "task": t, "language": lang, "n": len(v),
+                  "accuracy": sum(v) / len(v)} for (t, lang), v in sorted(cells.items())]
+    return rows
+
+
+def split_means(rows: list[dict]) -> dict[str, float]:
+    """Accuracy per split over all its problems."""
+    acc = defaultdict(lambda: [0.0, 0])
+    for r in rows:
+        acc[r["split"]][0] += r["accuracy"] * r["n"]
+        acc[r["split"]][1] += r["n"]
+    return {k: s / n for k, (s, n) in acc.items()}

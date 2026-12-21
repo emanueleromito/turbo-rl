@@ -1,0 +1,16 @@
+runs/
+_local/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+report/*.aux
+report/*.log
+report/*.pdf
+report/*.fls
+report/*.fdb_latexmk
+report/*.bbl
+report/*.blg

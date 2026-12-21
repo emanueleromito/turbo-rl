@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "turbo-rl"
+version = "0.1.0"
+description = "RL post-training for small GPU budgets, with a built-in GPU-time profiler"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "torch",
+    "transformers",
+    "peft",
+    # No Windows wheels; same pin as the pilot's Modal image (trl 1.20.0).
+    "vllm==0.35.0; sys_platform == 'linux'",
+    "pydantic>=2",
+    "pyyaml",
+    "pynvml",
+    "typer",
+    "pyzmq",
+    "msgpack",
+]
+
+[project.optional-dependencies]
+# tasks: rlvr-taskgen is not on PyPI. Install from a checkout:
+#   uv pip install -e ../rlvr-taskgen
+tasks = []
+wandb = ["wandb"]
+report = ["matplotlib"]
+trl = ["trl==1.20.0"]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+turbo-rl = "turbo_rl.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/turbo_rl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]

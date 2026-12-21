@@ -1,0 +1,54 @@
+# Strict mode with every milestone-3 mechanism at its default (over-request, long queue,
+# tail fill). Pilot values: configs/pilot_baseline.md.
+run:
+  name: pilot_strict
+  seed: 1
+  steps: 200
+  output_dir: runs
+model:
+  name: Qwen/Qwen3-0.6B-Base
+  revision: da87bfb608c14b7cf20ba1ce41287e8de496c0cd
+  dtype: bf16
+  max_model_len: 4096
+  gradient_checkpointing: true
+  lora:
+    enabled: false
+mode: strict
+rollout:
+  backend: vllm
+  group_size: 8
+  prompts_per_step: 8
+  max_new_tokens: 512
+  temperature: 1.0
+  straggler_stop: false
+  engine_memory_fraction: 0.3
+train:
+  learning_rate: 2.0e-6
+  warmup_steps: 10
+  micro_batch: 8
+  clip_epsilon: 0.2
+  max_grad_norm: 1.0
+tasks:
+  source: rlvr_taskgen
+  languages: [all]
+  train_tasks: [chain_sum, products, gcd, prime_factorization, fraction_simplification,
+                simple_equations, time_intervals, maze, spiral_matrix, isomorphic_strings]
+  held_out_tasks: [lcm, count_primes, number_filtering, polynomial_multiplication,
+                   advanced_geometry, binary_matrix, rotate_matrix, largest_island,
+                   palindrome_generation, string_insertion]
+  items_per_task: 240
+  problem_seed: 42
+  min_level: 2
+  selector: "off"
+rewards:
+  guards: [answer_tag, format_bonus, min_working, drop_truncated]
+  format_bonus: 0.1
+  min_working_chars: 50
+eval:
+  every_steps: 200
+  seeds_per_task: 30
+  benchmarks: []
+  max_new_tokens: 1024
+check:
+  agreement_samples: 64
+  agreement_max_gap: 0.02
