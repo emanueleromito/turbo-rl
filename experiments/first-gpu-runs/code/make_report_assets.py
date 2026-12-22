@@ -180,7 +180,7 @@ def main(argv=None) -> int:
             "TRL",
             [s["step_time_s"] for s in _jsonl(rdir / "train" / "step_times.jsonl")],
             COLOURS[0],
-            "-",
+            ":",
         ),
     ]
     for name, ys, c, ls in big:
