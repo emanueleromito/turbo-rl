@@ -7,7 +7,8 @@ Run from the repo root; --out defaults to experiments/first-gpu-runs/report.
 
 Inputs (none are committed: they are run outputs):
 `<runs>/big-turbo2-s1-15steps` and `<runs>/big-trl2-s1-15steps`, the turbo-rl and TRL runs of
-Qwen3-4B on 2x A100 80 GB for 15 steps.
+Qwen3-4B on 2x A100 80 GB for 15 steps, and `<runs>/big-trl2-s1-15steps-invalid`, the first TRL
+run, whose launcher bug made every answer of a group identical.
 
 Writes `<out>/numbers.tex` (macros used in the prose), `<out>/tables/runs.tex` and
 `<out>/figures/step_times.pdf`, and prints the SHA-256 of numbers.tex plus the table. Nothing here
@@ -63,10 +64,16 @@ def main(argv=None) -> int:
     split = summ["gpu_time_split_pct"]
     t_steps = _jsonl(tdir / "steps.jsonl")
     zv = [s["zero_variance_share"] for s in t_steps]
-    same0, tot0 = identical_group_share(rdir / "train" / "rewards.jsonl", 8)
-    same1, tot1 = identical_group_share(rdir / "train" / "rewards_rank1.jsonl", 8)
-    hist = json.loads((rdir / "train" / "log_history.json").read_text(encoding="utf-8"))
-    trl_zero = [h["frac_reward_zero_std"] for h in hist if "frac_reward_zero_std" in h]
+
+    def trl_groups(d: Path) -> tuple[int, int, list[float]]:
+        same0, tot0 = identical_group_share(d / "train" / "rewards.jsonl", 8)
+        same1, tot1 = identical_group_share(d / "train" / "rewards_rank1.jsonl", 8)
+        hist = json.loads((d / "train" / "log_history.json").read_text(encoding="utf-8"))
+        zero = [h["frac_reward_zero_std"] for h in hist if "frac_reward_zero_std" in h]
+        return same0 + same1, tot0 + tot1, zero
+
+    trl_same, trl_tot, trl_zero = trl_groups(rdir)
+    bad_same, bad_tot, bad_zero = trl_groups(a.runs / "big-trl2-s1-15steps-invalid")
     m += [
         macro("bigTurboStep", f"{st['step_s_mean']:.1f}"),
         macro("bigTrlStep", f"{sr['step_s_mean']:.1f}"),
@@ -83,9 +90,19 @@ def main(argv=None) -> int:
         macro("bigZeroVarMean", f"{100 * statistics.mean(zv):.0f}"),
         macro("bigZeroVarAll", sum(z == 1.0 for z in zv)),
         macro("bigSteps", len(t_steps)),
-        macro("trlSameGroups", same0 + same1),
-        macro("trlGroups", tot0 + tot1),
-        macro("trlZeroStdMin", f"{min(trl_zero):.2f}"),
+        macro("trlSameGroups", trl_same),
+        macro("trlGroups", trl_tot),
+        macro("trlZeroStdMean", f"{100 * statistics.mean(trl_zero):.0f}"),
+        macro("badSameGroups", bad_same),
+        macro("badGroups", bad_tot),
+        macro("badZeroStdMin", f"{min(bad_zero):.2f}"),
+        macro("bigSpeedup", f"{sr['step_s_mean'] / st['step_s_mean']:.2f}"),
+        macro("bigTurboTokRate", f"{st['answer_tokens_per_gpu_s']:.0f}"),
+        macro("bigTrlTokRate", f"{sr['answer_tokens_per_gpu_s']:.0f}"),
+        macro("bigTurboLen", f"{st['answer_len_mean']:.0f}"),
+        macro("bigTrlLen", f"{sr['answer_len_mean']:.0f}"),
+        macro("bigTurboUsd", f"{st['usd_per_step']:.3f}"),
+        macro("bigTrlUsd", f"{sr['usd_per_step']:.3f}"),
         macro("bigTurboTrain", json.loads((tdir / "times.json").read_text())["train_s"]),
         macro("bigTrlTrain", json.loads((rdir / "times.json").read_text())["train_s"]),
     ]
@@ -93,26 +110,18 @@ def main(argv=None) -> int:
     # --- table: runs ---
     rows = [
         (
-            "turbo-rl carry-over",
-            "2 A100",
-            st["steps"],
-            f"{st['step_s_mean']:.1f}",
-            f"{st['util_mean_pct']:.0f}",
-            "valid",
-        ),
-        (
-            "TRL",
-            "2 A100",
-            sr["steps"],
-            f"{sr['step_s_mean']:.1f}",
-            f"{sr['util_mean_pct']:.0f}",
-            "invalid",
-        ),
+            name,
+            f"{x['step_s_mean']:.1f}",
+            f"{x['answer_len_mean']:.0f}",
+            f"{x['answer_tokens_per_gpu_s']:.0f}",
+            f"{x['util_mean_pct']:.0f}",
+        )
+        for name, x in (("turbo-rl carry-over", st), ("TRL", sr))
     ]
     tab = [
-        "\\begin{tabular}{@{}lcrrrl@{}}",
+        "\\begin{tabular}{@{}lrrrr@{}}",
         "\\toprule",
-        "Run & GPUs & Steps & s/step & Util.\\,\\% & Status \\\\",
+        "Run & s/step & Answer len. & Tok./GPU-s & Util.\\,\\% \\\\",
         "\\midrule",
     ]
     tab += [" & ".join(str(c) for c in r) + " \\\\" for r in rows]
@@ -148,7 +157,7 @@ def main(argv=None) -> int:
     big = [
         ("turbo-rl carry-over", [s["step_time_s"] for s in t_steps], COLOURS[1], "-"),
         (
-            "TRL (invalid)",
+            "TRL",
             [s["step_time_s"] for s in _jsonl(rdir / "train" / "step_times.jsonl")],
             COLOURS[0],
             "--",

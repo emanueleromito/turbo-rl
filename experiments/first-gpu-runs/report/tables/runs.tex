@@ -1,8 +1,8 @@
-\begin{tabular}{@{}lcrrrl@{}}
+\begin{tabular}{@{}lrrrr@{}}
 \toprule
-Run & GPUs & Steps & s/step & Util.\,\% & Status \\
+Run & s/step & Answer len. & Tok./GPU-s & Util.\,\% \\
 \midrule
-turbo-rl carry-over & 2 A100 & 15 & 18.1 & 95 & valid \\
-TRL & 2 A100 & 15 & 29.1 & 96 & invalid \\
+turbo-rl carry-over & 18.1 & 1040 & 1839 & 95 \\
+TRL & 31.1 & 1081 & 1110 & 93 \\
 \bottomrule
 \end{tabular}

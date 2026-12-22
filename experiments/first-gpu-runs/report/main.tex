@@ -22,10 +22,10 @@ A First, Incomplete Measurement}
 turbo-rl is a small framework for GRPO training of language models in which generation and
 training share one pool of GPUs. A step closes once enough answer groups have finished, so a few
 long answers can't hold up the batch, and every GPU-second is logged as generating, training,
-syncing or idle. We report a first run of Qwen3-4B on two A100s, where turbo-rl kept the GPUs
-generating \bigGen\% of the time and idle \bigIdle\%. The TRL run meant as its baseline turned out
-to be invalid, because a bug in our launcher made all answers in each group identical, so we make
-no claim about speed.
+syncing or idle. On a 15-step run of Qwen3-4B on two A100s, turbo-rl took \bigTurboStep\,s per
+step against \bigTrlStep\,s for TRL, and kept the GPUs generating \bigGen\% of the time. Part of
+that gap comes from turbo-rl skipping groups with no reward variance, which TRL trains on, and the
+run uses a single seed, so the number is a first measurement rather than a result.
 \end{abstract}
 
 \section{Introduction}
@@ -34,8 +34,7 @@ updating weights~\cite{rollpacker,april}. Answer lengths are long-tailed, so a s
 waits for its longest answer while the engines sit nearly empty, and many groups teach nothing
 because all their answers get the same reward. turbo-rl goes after both kinds of waste on a small
 budget, with one to a few GPUs shared by generation and training. This report describes what was
-built and what a first run measured. It makes few claims, because the comparison we ran had a
-broken baseline.
+built and what a first run against TRL measured.
 
 \section{Background}
 RollPacker~\cite{rollpacker} reports that rollout takes 66 to 72\% of a step in a veRL baseline.
@@ -77,8 +76,9 @@ Table~\ref{tab:runs} lists both runs and Fig.~\ref{fig:steps} shows the time of 
 
 \begin{table}[t]
 \centering
-\caption{The two runs. Step time is the mean over all steps, and Util.\ is the mean NVML
-utilisation over the training window.}
+\caption{The two runs. Step time is the mean over all steps, answer length is in tokens,
+Tok./GPU-s counts answer tokens per GPU-second, and Util.\ is the mean NVML utilisation over the
+training window.}
 \label{tab:runs}
 \footnotesize
 \setlength{\tabcolsep}{3pt}
@@ -88,12 +88,17 @@ utilisation over the training window.}
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figures/step_times.pdf}
-\caption{Step time per step for Qwen3-4B on two A100s. The TRL curve is dashed because that run
-is invalid (Section~\ref{sec:bug}).}
+\caption{Step time per step for Qwen3-4B on two A100s.}
 \label{fig:steps}
 \end{figure}
 
-turbo-rl took \bigTurboStep\,s per step. Averaged over steps and GPUs, the GPUs spent \bigGen\% of
+turbo-rl took \bigTurboStep\,s per step and TRL \bigTrlStep\,s, a ratio of \bigSpeedup. Answers
+had similar lengths (\bigTurboLen\ against \bigTrlLen\ tokens), and turbo-rl produced
+\bigTurboTokRate\ answer tokens per GPU-second against \bigTrlTokRate. At \$3.20 per A100-hour
+that is \$\bigTurboUsd\ and \$\bigTrlUsd\ per step. Both kept the GPUs busy by NVML, at
+\bigTurboUtil\% and \bigTrlUtil\%.
+
+For turbo-rl averaged over steps and GPUs, the GPUs spent \bigGen\% of
 the time generating, \bigTrain\% training, \bigSync\% syncing weights and \bigIdle\% idle. The
 engines were \bigSlotFill\ full on average and mean NVML utilisation was \bigTurboUtil\%. The
 start-up agreement gap in BF16 was \bigAgree, well under the threshold.
@@ -101,22 +106,22 @@ start-up agreement gap in BF16 was \bigAgree, well under the threshold.
 The tasks were too easy for this model. On average \bigZeroVarMean\% of the groups in a step had
 no reward variance, and in \bigZeroVarAll\ of the \bigSteps\ steps none of them did. turbo-rl
 skips those groups, so its training phase did less work than a trainer that updates on every
-group would.
+group would. TRL logged a zero-std share of \trlZeroStdMean\% on average, close to turbo-rl's,
+but it still runs the backward pass on those groups.
 
-\subsection{The invalid baseline}\label{sec:bug}
-The TRL run took \bigTrlStep\,s per step at \bigTrlUtil\% utilisation, but it can't serve as a
-baseline. In its reward logs, \trlSameGroups\ of the \trlGroups\ groups across both GPUs hold
-eight identical answers, and TRL logged a zero-std share of \trlZeroStdMin\ on every step. The
-fault was ours. Our launcher passed a fixed sampling seed in TRL's generation arguments, and since
-TRL sends each copy of a prompt to vLLM as a separate request, every copy got the same seed. The
-run therefore learned nothing, and its answers had a different length distribution from a normal
-run. The launcher no longer sets the seed, and its reward function now stops the run when every
-group in a batch is identical. The CPU tests didn't catch the bug because they don't use vLLM.
+\subsection{A launcher bug in the first TRL run}\label{sec:bug}
+Our first TRL run was invalid. In its reward logs, \badSameGroups\ of the \badGroups\ groups
+held eight identical answers, and TRL logged a zero-std share of at least \badZeroStdMin\ on every
+step. Our launcher passed a fixed sampling seed in TRL's generation arguments, and since TRL sends
+each copy of a prompt to vLLM as a separate request, every copy got the same seed. The launcher no
+longer sets the seed, and its reward function now stops the run when every group in a batch is
+identical. The run reported above was made after the fix, and \trlSameGroups\ of its
+\trlGroups\ groups are identical. The CPU tests didn't catch the bug because they don't use vLLM.
 
 \section{Limitations}
-Table~\ref{tab:runs} shows no speed-up, and none should be read into it, because the baseline is
-invalid. Even with a valid one, turbo-rl's skipping of zero-variance groups would mix a saving in
-training work with the scheduling effect we want to measure. The run is short, uses one seed and
+The \bigSpeedup$\times$ ratio mixes two effects: the scheduling that keeps engines full, and the
+training work turbo-rl saves by skipping zero-variance groups. This run cannot separate them; a
+TRL-like option to train on every group would. The run is short, uses one seed and
 one model size, and held-out accuracy wasn't compared. NVML utilisation only says that a kernel
 was running, not that it did useful work.
 
