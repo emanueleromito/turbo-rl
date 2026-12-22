@@ -23,11 +23,6 @@ or on several machines, since every GPU both generates and trains. To get starte
 - **Every GPU-second is accounted for.** A profiler samples NVML and splits the time into
   generating, training, syncing and idle, so a slow run shows where the time went.
 
-On Qwen3-4B with two A100s, turbo-rl took 18.1 s per step against 31.1 s for TRL. With
-zero-variance groups trained too, as TRL does, it took 24.9 s. These numbers come from single
-15-step runs, and the details are in the
-[report](experiments/first-gpu-runs/report/main.pdf).
-
     make install
     make test
     turbo-rl train configs/pilot_strict.yaml
