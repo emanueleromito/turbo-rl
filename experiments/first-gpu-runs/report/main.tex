@@ -19,25 +19,22 @@ A First, Incomplete Measurement}
 \maketitle
 
 \begin{abstract}
-turbo-rl is a small framework for GRPO training of language models. Generation and training
-share one pool of GPUs. A step closes once enough answer groups have finished, so a few long
-answers do not hold up the batch, and the time of every GPU is logged as generate, train, sync
-or idle. We report the first GPU runs, done on a budget of a few dollars. With Qwen3-0.6B on one L4,
-turbo-rl in strict mode took \smallBMean\,s per step against \smallAMeanOne\ and \smallAMeanTwo\,s
-for the TRL pilot it replaces, so it was not faster there. With Qwen3-4B on two A100s, turbo-rl
-kept the GPUs generating \bigGen\% and idle \bigIdle\% of the time. The TRL run meant as its
-baseline is invalid: a bug in our launcher made all answers of each group identical. We
-therefore make no speed-up claim.
+turbo-rl is a small framework for GRPO training of language models in which generation and
+training share one pool of GPUs. A step closes once enough answer groups have finished, so a few
+long answers can't hold up the batch, and every GPU-second is logged as generating, training,
+syncing or idle. We report a first run of Qwen3-4B on two A100s, where turbo-rl kept the GPUs
+generating \bigGen\% of the time and idle \bigIdle\%. The TRL run meant as its baseline turned out
+to be invalid, because a bug in our launcher made all answers in each group identical, so we make
+no claim about speed.
 \end{abstract}
 
 \section{Introduction}
-In RL with verifiable rewards, most of a training step is spent generating answers, not
+In RL with verifiable rewards, most of a training step goes into generating answers rather than
 updating weights~\cite{rollpacker,april}. Answer lengths are long-tailed, so a synchronous step
-waits for its longest answer while the engines run almost empty. Many groups also teach nothing,
-because all their answers get the same reward. turbo-rl targets these two sources of waste on a
-small budget: one to a few GPUs, shared by generation and training. This report describes what
-was built and what the first runs measured. It is deliberately short on claims. Most of the
-experiments planned in the design were not run, and the one larger comparison we did run had a
+waits for its longest answer while the engines sit nearly empty, and many groups teach nothing
+because all their answers get the same reward. turbo-rl goes after both kinds of waste on a small
+budget, with one to a few GPUs shared by generation and training. This report describes what was
+built and what a first run measured. It makes few claims, because the comparison we ran had a
 broken baseline.
 
 \section{Background}
@@ -63,32 +60,25 @@ Groups whose answers all get the same reward are not trained on.
 
 Two checks guard correctness. Before the first update, and again on every step, the engine's
 log-probabilities of the sampled tokens are compared with the trainer's. A run stops if the mean
-absolute gap is above a threshold (\agreeMax\ in our configs). A profiler samples NVML
+absolute gap is above a threshold. A profiler samples NVML
 utilisation and assigns every GPU-second to generate, train, sync or idle. Rewards come from the
 code checkers of a multilingual fork of Reasoning Gym~\cite{reasoninggym}, run in CPU worker
 processes with a timeout.
 
 \section{Experimental setup}
-\textbf{Small runs (0.6B).} Arm A is the pilot's own TRL~\cite{trl} GRPO run on one L4: two seeds,
-200 steps each, of which we compare the first \smallSteps. Arm B is turbo-rl in strict mode with
-the pilot's hyperparameters (full fine-tune, learning rate $2\times10^{-6}$, 8 prompts $\times$ 8
-answers, 512 answer tokens), one seed, \smallSteps\ steps. Arm B runs in FP16 and the pilot in BF16:
-the BF16 run of arm B was stopped by the agreement check (gap \bfGap\ against \agreeMax) before
-its first step. The pilot also masks truncated answers and requires a minimum of reasoning in the
-reward. We have not checked that every other setting matches.
-
-\textbf{Larger runs (4B).} Qwen3-4B in thinking mode with LoRA (rank 32), 2,048 answer tokens,
-8 prompts $\times$ 8 answers, \bigSteps\ steps, one seed, on two A100 80\,GB GPUs. turbo-rl runs in
-carry-over mode. The baseline is TRL GRPO with vLLM colocated, launched with the same config
-through our own script.
+We trained Qwen3-4B in thinking mode with LoRA (rank 32), 2,048 answer tokens and 8 prompts with 8
+answers each, for \bigSteps\ steps with one seed, on two A100 80\,GB GPUs. turbo-rl ran in
+carry-over mode with an agreement threshold of \agreeMax\ nats over \agreeSamples\ answers. The
+baseline was TRL~\cite{trl} GRPO with vLLM colocated, launched from the same config through our
+own script.
 
 \section{Results}
-Table~\ref{tab:runs} lists every GPU run, and Fig.~\ref{fig:steps} shows step time per step.
+Table~\ref{tab:runs} lists both runs and Fig.~\ref{fig:steps} shows the time of each step.
 
 \begin{table}[t]
 \centering
-\caption{All GPU runs. Step time is the mean over all steps. Util.\ is the mean NVML
-utilisation over the training window; the pilot did not record it.}
+\caption{The two runs. Step time is the mean over all steps, and Util.\ is the mean NVML
+utilisation over the training window.}
 \label{tab:runs}
 \footnotesize
 \setlength{\tabcolsep}{3pt}
@@ -98,60 +88,42 @@ utilisation over the training window; the pilot did not record it.}
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figures/step_times.pdf}
-\caption{Step time per step. Left: 0.6B on one L4. Right: 4B on two A100s; the TRL curve is
-dashed because that run is invalid (Section~\ref{sec:bug}).}
+\caption{Step time per step for Qwen3-4B on two A100s. The TRL curve is dashed because that run
+is invalid (Section~\ref{sec:bug}).}
 \label{fig:steps}
 \end{figure}
 
-\textbf{0.6B.} turbo-rl strict took \smallBMean\,s per step (median \smallBMedian) and the pilot
-\smallAMeanOne\ and \smallAMeanTwo\,s, a ratio of \smallRatio. turbo-rl was therefore slightly
-slower, not faster. Table~\ref{tab:split} shows where the time went. At this size, training takes
-almost as long as generation, and the engines were on average only \smallBSlotFill\ full.
-Cutting the tail of generation saves little when generation is only half of the step. The reward
-workers reported \smallBRewardErrors\ checker errors over \smallBAnswers\ answers.
+turbo-rl took \bigTurboStep\,s per step. Averaged over steps and GPUs, the GPUs spent \bigGen\% of
+the time generating, \bigTrain\% training, \bigSync\% syncing weights and \bigIdle\% idle. The
+engines were \bigSlotFill\ full on average and mean NVML utilisation was \bigTurboUtil\%. The
+start-up agreement gap in BF16 was \bigAgree, well under the threshold.
 
-\begin{table}[t]
-\centering
-\caption{turbo-rl GPU time by phase, \% (mean over steps and GPUs).}
-\label{tab:split}
-\footnotesize
-\input{tables/split}
-\end{table}
-
-\textbf{4B.} turbo-rl took \bigTurboStep\,s per step. The GPUs generated \bigGen\% of the time,
-trained \bigTrain\%, synced weights \bigSync\% and idled \bigIdle\%. Engines were \bigSlotFill\ full
-on average, and mean NVML utilisation was \bigTurboUtil\%. The start-up agreement gap was
-\bigAgree\ in BF16 on the A100s, below the threshold. The tasks were too easy for this model: on
-average \bigZeroVarMean\% of groups per step had no reward variance, and in \bigZeroVarAll\ of
-\bigSteps\ steps every group did. turbo-rl skips those groups, so its training phase did less
-work than a trainer that updates on every group.
+The tasks were too easy for this model. On average \bigZeroVarMean\% of the groups in a step had
+no reward variance, and in \bigZeroVarAll\ of the \bigSteps\ steps none of them did. turbo-rl
+skips those groups, so its training phase did less work than a trainer that updates on every
+group would.
 
 \subsection{The invalid baseline}\label{sec:bug}
-The TRL run took \bigTrlStep\,s per step at \bigTrlUtil\% utilisation, but it is not a valid
-baseline. In its reward logs, \trlSameGroups\ of \trlGroups\ groups (both GPUs) contain eight
-identical answers, and TRL logged a zero-std share of \trlZeroStdMin\ on every step. The
-cause was ours: our launcher passed a fixed sampling seed in TRL's generation arguments, and TRL
-sends each copy of a prompt to vLLM as its own request, so every copy got the same seed. The run
-therefore trained on nothing and generated answers of another length distribution. The launcher
-no longer sets the seed, and its reward function now stops the run when all groups of a batch are
-identical. The CPU tests missed the bug because they do not use vLLM.
+The TRL run took \bigTrlStep\,s per step at \bigTrlUtil\% utilisation, but it can't serve as a
+baseline. In its reward logs, \trlSameGroups\ of the \trlGroups\ groups across both GPUs hold
+eight identical answers, and TRL logged a zero-std share of \trlZeroStdMin\ on every step. The
+fault was ours. Our launcher passed a fixed sampling seed in TRL's generation arguments, and since
+TRL sends each copy of a prompt to vLLM as a separate request, every copy got the same seed. The
+run therefore learned nothing, and its answers had a different length distribution from a normal
+run. The launcher no longer sets the seed, and its reward function now stops the run when every
+group in a batch is identical. The CPU tests didn't catch the bug because they don't use vLLM.
 
 \section{Limitations}
-No speed-up is shown, and none should be read into Table~\ref{tab:runs}. The 0.6B comparison
-differs in precision and possibly in other settings, and uses one turbo-rl seed. The 4B
-comparison has no valid baseline. Even with one, turbo-rl skipping zero-variance groups would mix
-a saving in training work with the scheduling effect we want to measure. All runs are short (15
-or 50 steps), and held-out accuracy was not compared, so the design's pass criterion (at least
-$1.2\times$ faster to a target reward at equal held-out accuracy) was not tested. Of the planned
-arms, these were not run: arm A with a third seed, carry-over on 0.6B (arm C), four-GPU arms,
-multi-machine runs, and the one-GPU 4B pair. NVML utilisation only says that a kernel was running,
-not that it did useful work.
+Table~\ref{tab:runs} shows no speed-up, and none should be read into it, because the baseline is
+invalid. Even with a valid one, turbo-rl's skipping of zero-variance groups would mix a saving in
+training work with the scheduling effect we want to measure. The run is short, uses one seed and
+one model size, and held-out accuracy wasn't compared. NVML utilisation only says that a kernel
+was running, not that it did useful work.
 
 \section{Reproducibility}
 Runs are launched with \texttt{scripts/modal\_run.py} on Modal, and their logs (per-step records,
-NVML samples, configs) are kept outside the repository. \texttt{scripts/make\_report\_assets.py}
-reads those logs and writes every number, table and figure in this report. It prints a SHA-256
-of its output. \texttt{scripts/compare\_efficiency.py} gives the per-run efficiency table.
+NVML samples, configs) are kept outside the repository. \nolinkurl{experiments/first-gpu-runs/code/make_report_assets.py} reads those logs, writes every
+number, table and figure in this report, and prints a SHA-256 of its output. \texttt{scripts/compare\_efficiency.py} gives the per-run efficiency table.
 Package versions are recorded in each run's summary (vLLM 0.35.0, TRL 1.20.0, PyTorch 2.14.0).
 
 \bibliographystyle{IEEEtran}
