@@ -352,5 +352,6 @@ def test_tail_fill_update_equals_a_normal_step(tokenizer):
     assert pieces == [([4, 4], 0), ([2, 1, 1] * 2, 3)]  # groups per call
     start = base.state_dict()
     assert any(not torch.equal(start[k], v) for k, v in weights[0].items())
+    # not bit for bit: the pieces add the same gradients in another order
     for k, v in weights[0].items():
-        assert torch.equal(weights[1][k], v)
+        torch.testing.assert_close(weights[1][k], v, rtol=0, atol=1e-6)

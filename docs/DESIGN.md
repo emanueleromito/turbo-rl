@@ -353,9 +353,10 @@ Carry-over mode needs LoRA. If the pilot does full fine-tuning, arm C uses LoRA 
 
 **Location and build**
 
-- `report/main.tex`, `report/sections/*.tex`, `report/refs.bib`.
+- Each experiment lives in `experiments/<slug>/`, with `code/` and `report/`, as in `rlvr-taskgen`. The first is `experiments/first-gpu-runs/`.
+- `report/main.tex`, `report/refs.bib`, and `report/numbers.tex` (generated macros for numbers in the prose).
 - `report/figures/` holds PDF figures and `report/tables/` holds generated `.tex` tables.
-- `scripts/make_report_assets.py` reads `runs/*/summary.json`, `steps.jsonl` and `eval.jsonl`, and writes every figure and table. No number in the report is typed by hand.
+- `code/make_report_assets.py` reads `runs/*/summary.json`, `steps.jsonl` and `eval.jsonl`, and writes every figure and table. No number in the report is typed by hand.
 - `make report` runs the asset script and then `latexmk -pdf`.
 
 **Sections**
@@ -428,8 +429,11 @@ turbo-rl/
     profiler/summary.py
   scripts/
     modal_run.py              # launches one arm on Modal
-    make_report_assets.py
-  report/
+    train_trl.py              # TRL baseline with the same config
+    compare_efficiency.py     # GPU efficiency of finished runs
+  experiments/<slug>/
+    code/make_report_assets.py
+    report/
   tests/
 ```
 

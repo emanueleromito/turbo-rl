@@ -190,7 +190,8 @@ class VLLMEngine:
             raise RuntimeError("the vLLM engine failed earlier") from self._failure
         if group_id in self._groups:
             raise ValueError(f"group {group_id} is already generating")
-        prompt = TokensPrompt(prompt_token_ids=encode_prompt(self.tokenizer, problem))
+        prompt = TokensPrompt(prompt_token_ids=encode_prompt(
+            self.tokenizer, problem, self.cfg.model.thinking))
         r = self.cfg.rollout
         params = [
             SamplingParams(

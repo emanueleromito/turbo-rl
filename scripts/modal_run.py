@@ -9,13 +9,20 @@ This costs money. Nothing here runs unless you call `modal run`.
     modal run --detach scripts/modal_run.py --arm B-lora --seed 1    # strict with LoRA: C's control
     modal run --detach scripts/modal_run.py --arm adaptive --seed 1  # strict, adaptive selector
     modal run --detach scripts/modal_run.py --arm B --gpus 2         # goes to armB2-s1
+    modal run --detach scripts/modal_run.py --arm B --steps 50       # speed only, no evals
+    modal run --detach scripts/modal_run.py --arm B --dtype fp16     # goes to armB-s1-fp16
+    modal run scripts/modal_run.py --arm big-download                # CPU only: fetch the 4B model
+    modal run --detach scripts/modal_run.py --arm big-turbo          # Qwen3-4B carryover, no evals
+    modal run --detach scripts/modal_run.py --arm big-trl            # the same setting in TRL
+    modal run --detach scripts/modal_run.py --arm big-trl --gpus 2   # goes to big-trl2-s1-15steps
     modal run --detach scripts/modal_run.py --arm gpu-test           # tests/test_gpu.py
     modal volume get turbo-rl-runs /runs/armA-s1 _local/modal_runs
 
 The image is the pilot's (rlvr-taskgen `experiments/multilingual-rl/code/modal_train.py`) plus this
 repo, and is the same for every arm. Results go to the `turbo-rl-runs` volume under
-/runs/arm<arm><gpus if more than 1>-s<seed>/; `times.json` there keeps model
-download, training and each eval apart.
+/runs/arm<arm><gpus if more than 1>-s<seed><-Nsteps with --steps><-fp16>/; `times.json` there keeps
+model download, training and each eval apart. turbo-rl's own eval is off here: the pilot's evals
+cover the same tasks. Every run has a timeout (TIMEOUTS), which caps what it can cost.
 """
 
 from __future__ import annotations
@@ -42,15 +49,26 @@ FASTTEXT = "fasttext-wheel==0.9.2"
 GPU = "L4"
 BASE = ("Qwen/Qwen3-0.6B-Base", "da87bfb608c14b7cf20ba1ce41287e8de496c0cd")
 LID_URL = "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin"
-IGNORE = ["_local", ".git", "**/__pycache__", ".claude", ".venv", "runs"]
+IGNORE = ["_local", ".git", "**/__pycache__", ".claude", ".venv", "runs",
+          "**/.ruff_cache", "**/.pytest_cache"]
 
 CONFIGS = {"B": "configs/pilot_strict.yaml", "C": "configs/pilot_carryover.yaml",
            "sync": "configs/pilot_sync.yaml", "B-lora": "configs/pilot_strict.yaml",
            "adaptive": "configs/pilot_strict.yaml"}
 CHANGES = {"B-lora": {"model": {"lora": {"enabled": True, "rank": 32, "alpha": 64}}},
            "adaptive": {"tasks": {"selector": "adaptive"}}}
-PILOT_TRAIN = ["--arm", "multi", "--max-steps", "200", "--n-items", "240", "--seed", "42",
+PILOT_TRAIN = ["--arm", "multi", "--n-items", "240", "--seed", "42",
                "--min-reasoning-chars", "50", "--mask-truncated"]
+FULL_STEPS = 200
+# The bigger speed comparison: both arms read one config, on 80 GB GPUs (1 or 2).
+BIG_GPU = "A100-80GB"
+BIG_CONFIG = "configs/big_carryover.yaml"
+BIG = ("Qwen/Qwen3-4B", "1cfa9a7208912126459214e8b04321603b3df60c")
+BIG_ARMS = ("big-turbo", "big-trl")
+BIG_STEPS = 15
+BIG_MAX_GPUS = 2
+# Seconds. A full pilot run took about 1.5 h with its evals.
+TIMEOUTS = {"gpu-test": 3600, "short": 45 * 60, "full": 3 * 3600, "big": 35 * 60}
 EVAL_COMMON = ["--seed", "42", "--max-tokens", "1024"]
 PILOT_EVALS = {
     "eval": ["--n", "30", "--languages", "all", *EVAL_COMMON],
@@ -82,22 +100,25 @@ def _sh(cmd: list[str], env: dict, cwd: str | None = None) -> int:
     return rc
 
 
-def _override(src: Path, dst: Path, name: str, seed: int, model: str, changes: dict) -> None:
+def _override(src: Path, dst: Path, name: str, seed: int, steps: int, model: str,
+              changes: dict, dtype: str = "bf16") -> None:
     import yaml
 
     cfg = yaml.safe_load(src.read_text(encoding="utf-8")) or {}
     if cfg.get("model", {}).get("name", BASE[0]) != BASE[0]:
         raise SystemExit(f"{src} names a model other than {BASE[0]}")
-    cfg.setdefault("run", {}).update(name=name, seed=seed, output_dir="/vol/runs")
+    cfg.setdefault("run", {}).update(name=name, seed=seed, steps=steps, output_dir="/vol/runs")
     # pinned local snapshot instead of a hub name; a revision would not apply to a local path
-    cfg.setdefault("model", {}).update(name=model, revision=None)
+    cfg.setdefault("model", {}).update(name=model, revision=None, dtype=dtype)
+    cfg.setdefault("eval", {})["seeds_per_task"] = 0  # the pilot's evals run instead
     for section, values in changes.items():
         cfg.setdefault(section, {}).update(values)
     dst.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
 
 
-@app.function(gpu=GPU, volumes={"/vol": volume}, timeout=6 * 3600)
-def run(arm: str, seed: int, gpus: int = 1) -> str:
+@app.function(gpu=GPU, volumes={"/vol": volume}, timeout=TIMEOUTS["full"])
+def run(arm: str, seed: int, gpus: int = 1, steps: int = FULL_STEPS,
+        dtype: str = "bf16") -> str:
     import os
     import urllib.request
 
@@ -116,7 +137,9 @@ def run(arm: str, seed: int, gpus: int = 1) -> str:
             raise RuntimeError(f"gpu-test exited with {rc}")
         return "gpu-test passed"
 
-    name = f"arm{arm}{gpus if gpus > 1 else ''}-s{seed}"
+    short = steps < FULL_STEPS
+    name = f"arm{arm}{gpus if gpus > 1 else ''}-s{seed}{f'-{steps}steps' if short else ''}"
+    name += "" if dtype == "bf16" else f"-{dtype}"
     out = Path("/vol/runs") / name
     out.mkdir(parents=True, exist_ok=True)
 
@@ -124,12 +147,13 @@ def run(arm: str, seed: int, gpus: int = 1) -> str:
     t0 = time.time()
     if arm == "A":
         train = ["python", f"{code}/train_grpo.py", "--model", base, "--out", str(out / "train"),
-                 *PILOT_TRAIN, "--train-seed", str(seed)]
+                 *PILOT_TRAIN, "--max-steps", str(steps), "--train-seed", str(seed)]
         rc = _sh(["turbo-rl", "profile", "--name", name, "--output-dir", "/vol/runs", "--",
                   *train], env)
     else:
         cfg = Path("/tmp") / f"{name}.yaml"
-        _override(Path(REMOTE) / CONFIGS[arm], cfg, name, seed, base, CHANGES.get(arm, {}))
+        src, changes = Path(REMOTE) / CONFIGS[arm], CHANGES.get(arm, {})
+        _override(src, cfg, name, seed, steps, base, changes, dtype)
         rc = _sh(["turbo-rl", "train", str(cfg)], env, cwd=REMOTE)
     times["train_s"] = round(time.time() - t0)
     if rc:
@@ -140,6 +164,11 @@ def run(arm: str, seed: int, gpus: int = 1) -> str:
     # The pilot's three evals, as in its modal_train.py, on every arm's final weights.
     weights = out / "train" / "model" if arm == "A" else out / "final"
     model = str(weights)
+    if short:  # a speed run: no evals, weights not kept
+        shutil.rmtree(weights)
+        (out / "times.json").write_text(json.dumps(times) + "\n")
+        volume.commit()
+        return f"{name}: {times}"
     try:
         lid = Path("/vol/lid.176.bin")
         t0 = time.time()
@@ -163,11 +192,85 @@ def run(arm: str, seed: int, gpus: int = 1) -> str:
     return f"{name}: {times}"
 
 
+@app.function(volumes={"/vol": volume}, timeout=1800)
+def download_big() -> str:
+    """Put the 4B model on the volume from a CPU container, so no GPU is paid to wait for it."""
+    import os
+
+    os.environ["HF_HOME"] = "/vol/hf"
+    from huggingface_hub import snapshot_download
+
+    path = snapshot_download(BIG[0], revision=BIG[1])
+    volume.commit()
+    return path
+
+
+def _big_config(src: Path, dst: Path, name: str, seed: int, steps: int, model: str) -> None:
+    import yaml
+
+    cfg = yaml.safe_load(src.read_text(encoding="utf-8"))
+    if (cfg["model"]["name"], cfg["model"]["revision"]) != BIG:
+        raise SystemExit(f"{src} names a model other than {BIG}")
+    cfg["run"].update(name=name, seed=seed, steps=steps, output_dir="/vol/runs")
+    cfg["model"].update(name=model, revision=None)
+    dst.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+
+@app.function(gpu=BIG_GPU, volumes={"/vol": volume}, timeout=TIMEOUTS["big"])
+def run_big(arm: str, seed: int, steps: int, gpus: int = 1) -> str:
+    """Speed only: no evals, no weights kept. Step times reach the volume while it runs."""
+    import os
+
+    os.environ["HF_HOME"] = "/vol/hf"
+    from huggingface_hub import snapshot_download
+
+    base = snapshot_download(BIG[0], revision=BIG[1], local_files_only=True)
+    env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+           "PYTHONPATH": f"{REMOTE_TASKGEN}:{REMOTE_TASKGEN}/envs/rlvr_taskgen_env"}
+    name = f"{arm}{gpus if gpus > 1 else ''}-s{seed}-{steps}steps"
+    out = Path("/vol/runs") / name
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = Path("/tmp") / f"{name}.yaml"
+    _big_config(Path(REMOTE) / BIG_CONFIG, cfg, name, seed, steps, base)
+    if arm == "big-trl":
+        cmd = ["turbo-rl", "profile", "--name", name, "--output-dir", "/vol/runs", "--",
+               *(["torchrun", "--nproc_per_node", str(gpus)] if gpus > 1 else ["python"]),
+               f"{REMOTE}/scripts/train_trl.py", str(cfg), "--model", base,
+               "--out", str(out / "train"), "--taskgen", REMOTE_TASKGEN]
+    else:  # turbo-rl puts one engine and one trainer rank on every GPU it sees
+        cmd = ["turbo-rl", "train", str(cfg)]
+    t0 = time.time()
+    rc = _sh(cmd, env, cwd=REMOTE)
+    times = {"train_s": round(time.time() - t0), "exit": rc, "gpus": gpus}
+    (out / "times.json").write_text(json.dumps(times) + "\n")
+    volume.commit()
+    if rc:
+        raise RuntimeError(f"{name}: training exited with {rc}")
+    return f"{name}: {times}"
+
+
 @app.local_entrypoint()
-def main(arm: str, seed: int = 1, gpus: int = 1):
+def main(arm: str, seed: int = 1, gpus: int = 1, steps: int = FULL_STEPS,
+         dtype: str = "bf16"):
+    if arm == "big-download":
+        print(download_big.remote())
+        return
+    if arm in BIG_ARMS:
+        if not 1 <= gpus <= BIG_MAX_GPUS or dtype != "bf16" or steps < 1:
+            raise SystemExit(f"the big arms run on 1 to {BIG_MAX_GPUS} GPUs, in bf16, "
+                             "for at least 1 step")
+        fn = run_big.with_options(gpu=BIG_GPU if gpus == 1 else f"{BIG_GPU}:{gpus}")
+        print(fn.remote(arm, seed, min(steps, BIG_STEPS), gpus))
+        return
     if arm not in ("A", "gpu-test", *CONFIGS):
-        raise SystemExit(f"--arm must be A, gpu-test, {', '.join(CONFIGS)}")
+        raise SystemExit(f"--arm must be A, gpu-test, big-download, "
+                         f"{', '.join([*BIG_ARMS, *CONFIGS])}")
     if gpus > 1 and arm not in CONFIGS:
         raise SystemExit(f"arm {arm} runs on one GPU")
-    fn = run if gpus == 1 else run.with_options(gpu=f"{GPU}:{gpus}")
-    print(fn.remote(arm, seed, gpus))
+    if not 0 < steps <= FULL_STEPS:
+        raise SystemExit(f"--steps must be from 1 to {FULL_STEPS}")
+    if dtype not in ("bf16", "fp16") or (dtype == "fp16" and arm not in CONFIGS):
+        raise SystemExit("--dtype must be bf16, or fp16 for a turbo-rl arm")
+    kind = "gpu-test" if arm == "gpu-test" else "short" if steps < FULL_STEPS else "full"
+    fn = run.with_options(gpu=GPU if gpus == 1 else f"{GPU}:{gpus}", timeout=TIMEOUTS[kind])
+    print(fn.remote(arm, seed, gpus, steps, dtype))

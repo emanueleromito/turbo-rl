@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import threading
 
 import torch
@@ -25,6 +26,13 @@ def test_prompt_uses_chat_template(tokenizer):
     text = tokenizer.decode(encode_prompt(tokenizer, P))
     assert text == ("<|im_start|>system\nAnswer in tags.<|im_end|>\n"
                     "<|im_start|>user\n1+1=?<|im_end|>\n<|im_start|>assistant\n")
+
+
+def test_thinking_reaches_the_template(tokenizer):
+    tokenizer = copy.deepcopy(tokenizer)
+    tokenizer.chat_template += "{% if not enable_thinking %}<think></think>{% endif %}"
+    off, on = (tokenizer.decode(encode_prompt(tokenizer, P, t)) for t in (False, True))
+    assert off != on and off.startswith(on)
 
 
 def test_generate_deterministic_and_greedy(tokenizer):

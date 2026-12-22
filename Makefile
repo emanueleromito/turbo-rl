@@ -11,5 +11,5 @@ lint:
 	.venv/Scripts/python.exe -m ruff check src tests
 
 report:
-	python scripts/make_report_assets.py
-	cd report && latexmk -pdf main.tex
+	python experiments/first-gpu-runs/code/make_report_assets.py
+	cd experiments/first-gpu-runs/report && latexmk -pdf main.tex

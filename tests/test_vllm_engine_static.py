@@ -144,7 +144,7 @@ def _fake_engine(monkeypatch, lora=False):
                         SimpleNamespace(FinishReason=SimpleNamespace(ABORT="ABORT")))
     monkeypatch.setitem(sys.modules, "vllm.lora", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "vllm.lora.request", SimpleNamespace(LoRARequest=request))
-    monkeypatch.setattr("turbo_rl.engine.prompting.encode_prompt", lambda tok, p: [1, 2, 3])
+    monkeypatch.setattr("turbo_rl.engine.prompting.encode_prompt", lambda tok, p, think: [1, 2, 3])
     eng = object.__new__(mod.VLLMEngine)
     import threading
     from collections import deque

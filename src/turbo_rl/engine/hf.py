@@ -135,7 +135,7 @@ class HFEngine:
             version = group.version
             live = [] if group.cancelled else list(range(n))
             if live:
-                prompt = encode_prompt(self.tokenizer, problem)
+                prompt = encode_prompt(self.tokenizer, problem, self.cfg.model.thinking)
                 gens = [torch.Generator(self.device).manual_seed(sample_seed(seed, i))
                         for i in range(n)]
                 temp = self.cfg.rollout.temperature

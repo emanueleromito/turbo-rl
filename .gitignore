@@ -7,10 +7,10 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 dist/
-report/*.aux
-report/*.log
-report/*.pdf
-report/*.fls
-report/*.fdb_latexmk
-report/*.bbl
-report/*.blg
+experiments/*/report/*.aux
+experiments/*/report/*.log
+experiments/*/report/*.pdf
+experiments/*/report/*.fls
+experiments/*/report/*.fdb_latexmk
+experiments/*/report/*.bbl
+experiments/*/report/*.blg

@@ -10,6 +10,8 @@ warm-up.
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch.utils.checkpoint import checkpoint
 
@@ -17,6 +19,9 @@ from turbo_rl.engine.prompting import encode_prompt
 from turbo_rl.trainer.loss import decoupled_loss, grpo_loss
 
 DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16}
+# Under fp16 small gradients round to 0 and large ones overflow. The loss is a sum over tokens, so
+# it is already thousands of times TRL's mean loss and needs little extra scaling.
+FP16_LOSS_SCALE = 16.0
 
 
 def _row_logps(hidden, ids, head, temperature):
@@ -51,10 +56,10 @@ def _gaps(trainer_logps, rollouts) -> list[float]:
     return [abs(a - b) for lp, r in zip(trainer_logps, rollouts) for a, b in zip(lp, r.logprobs)]
 
 
-def collate(tokenizer, rollouts, device):
+def collate(tokenizer, rollouts, device, thinking=False):
     """Tensors for `completion_logps`: left-padded prompts, right-padded completions."""
     pad = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
-    prompts = [encode_prompt(tokenizer, r.problem) for r in rollouts]
+    prompts = [encode_prompt(tokenizer, r.problem, thinking) for r in rollouts]
     comps = [r.token_ids for r in rollouts]
     p, c = max(map(len, prompts)), max(map(len, comps))
 
@@ -106,6 +111,7 @@ class Trainer:
                                      betas=(0.9, 0.999), eps=1e-8, weight_decay=0.0)
         self.sched = get_constant_schedule_with_warmup(self.opt, t.warmup_steps)
         self.version = 0
+        self.loss_scale = FP16_LOSS_SCALE if cfg.model.dtype == "fp16" else 1.0
         self._reset()
 
     def _autocast(self):
@@ -120,7 +126,8 @@ class Trainer:
         out = []
         with torch.no_grad():
             for mb in self._micro_batches([r for r in rollouts if r.token_ids]):
-                p_ids, p_mask, c_ids, c_mask = collate(self.tokenizer, mb, self.device)
+                p_ids, p_mask, c_ids, c_mask = collate(self.tokenizer, mb, self.device,
+                                                       self.cfg.model.thinking)
                 with self._autocast():
                     lp = completion_logps(self.lm, p_ids, p_mask, c_ids, c_mask,
                                           self.cfg.rollout.temperature)
@@ -157,18 +164,20 @@ class Trainer:
         gradient, so they are not forwarded; in-loss ones still count in the token total."""
         rows = [(r, a) for r, a in zip(rollouts, advantages) if r.in_loss and r.token_ids]
         self._stats[0] += sum(len(r.token_ids) for r, _ in rows)
-        rows = [(r, a) for r, a in rows if a != 0]
+        # similar lengths together, as TRL: less padding, and the loss is a sum over tokens anyway
+        rows = sorted(((r, a) for r, a in rows if a != 0), key=lambda x: len(x[0].token_ids))
         self._stats[2] += len(rows)
         self._seen += [r for r in rollouts if r.token_ids and self._fresh(r)]
         for mb in self._micro_batches(rows):
             rs = [r for r, _ in mb]
-            p_ids, p_mask, c_ids, c_mask = collate(self.tokenizer, rs, self.device)
+            p_ids, p_mask, c_ids, c_mask = collate(self.tokenizer, rs, self.device,
+                                                   self.cfg.model.thinking)
             adv = torch.tensor([a for _, a in mb], dtype=torch.float32, device=self.device)
             with self._autocast():
                 lp = completion_logps(self.lm, p_ids, p_mask, c_ids, c_mask,
                                       self.cfg.rollout.temperature)
             loss = self._loss_sum(lp, c_mask.float(), rs, adv)
-            loss.backward()
+            (loss * self.loss_scale).backward()
             self._stats[1] += loss.item()
             fresh = [(lp[i, : len(r.token_ids)].tolist(), r) for i, r in enumerate(rs)
                      if self._fresh(r)]
@@ -188,11 +197,14 @@ class Trainer:
 
     def finish_step(self) -> dict:
         """One optimizer step on the accumulated gradients of all ranks, divided by the number
-        of in-loss tokens. Every rank must call it, also one that had no rollouts."""
+        of in-loss tokens. Every rank must call it, also one that had no rollouts.
+        Under fp16 a step whose gradients overflowed changes no weight and halves the loss scale."""
         n_tokens, loss, forwarded, gap_sum, n_gaps = self._summed(self._stats)
         if not n_gaps:  # no fresh rollout forwarded: measure on those with zero advantage
             self._add_gaps(_gaps(self.logps(self._seen), self._seen))
             gap_sum, n_gaps = self._summed(self._stats[3:])
+        if not math.isfinite(loss):  # the forward overflowed: a smaller loss scale cannot help
+            raise FloatingPointError(f"the loss is {loss} at version {self.version}")
         if forwarded:
             for p in self.params:
                 if _distributed():
@@ -200,14 +212,21 @@ class Trainer:
                         p.grad = torch.zeros_like(p)
                     torch.distributed.all_reduce(p.grad)
                 if p.grad is not None:
-                    p.grad /= max(n_tokens, 1)
+                    p.grad /= max(n_tokens, 1) * self.loss_scale
         lr = self.sched.get_last_lr()[0]
-        grad_norm = torch.nn.utils.clip_grad_norm_(self.params, self.cfg.train.max_grad_norm)
-        self.opt.step()
-        self.sched.step()
+        grad_norm = float(
+            torch.nn.utils.clip_grad_norm_(self.params, self.cfg.train.max_grad_norm))
+        # the gradients are already summed over the ranks, so every rank takes the same branch
+        skipped = self.cfg.model.dtype == "fp16" and not math.isfinite(grad_norm)
+        if skipped:
+            self.loss_scale /= 2
+        else:
+            self.opt.step()
+            self.sched.step()
         self.version += 1
         self._reset()
-        return {"loss": loss / max(n_tokens, 1), "grad_norm": float(grad_norm), "lr": lr,
+        return {"loss": loss / max(n_tokens, 1), "grad_norm": None if skipped else grad_norm,
+                "lr": lr, "skipped_step": skipped,
                 "trained_tokens": int(n_tokens), "forwarded_rollouts": int(forwarded),
                 "agreement_gap": gap_sum / n_gaps if n_gaps else None}
 
@@ -229,7 +248,7 @@ class Trainer:
         return {"weights": {n: p.detach() for n, p in self.model.named_parameters()
                             if p.requires_grad},
                 "optimizer": self.opt.state_dict(), "scheduler": self.sched.state_dict(),
-                "version": self.version}
+                "version": self.version, "loss_scale": self.loss_scale}
 
     def load_state_dict(self, state: dict) -> None:
         with torch.no_grad():
@@ -239,4 +258,5 @@ class Trainer:
         self.opt.load_state_dict(state["optimizer"])
         self.sched.load_state_dict(state["scheduler"])
         self.version = state["version"]
+        self.loss_scale = state.get("loss_scale", self.loss_scale)
         self._reset()

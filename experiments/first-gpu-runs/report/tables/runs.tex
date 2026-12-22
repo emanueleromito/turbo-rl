@@ -1,0 +1,12 @@
+\begin{tabular}{@{}llcrrrl@{}}
+\toprule
+Run & Model & GPUs & Steps & s/step & Util.\,\% & Status \\
+\midrule
+Arm A, TRL (pilot), seed 1 & 0.6B & 1 L4 & 50 & 13.83 & -- & valid \\
+Arm A, TRL (pilot), seed 2 & 0.6B & 1 L4 & 50 & 13.75 & -- & valid \\
+Arm B, turbo-rl strict, fp16 & 0.6B & 1 L4 & 50 & 14.78 & 92 & valid \\
+Arm B, turbo-rl strict, bf16 & 0.6B & 1 L4 & 0 & -- & -- & stopped \\
+turbo-rl carry-over & 4B & 2 A100 & 15 & 18.1 & 95 & valid \\
+TRL & 4B & 2 A100 & 15 & 29.1 & 96 & invalid \\
+\bottomrule
+\end{tabular}

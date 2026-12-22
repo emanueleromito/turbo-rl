@@ -58,6 +58,69 @@ def test_accumulated_step_equals_one_step(tokenizer, lora, monkeypatch):
     assert any(not torch.equal(start[n], t) for n, t in one.weights())
 
 
+def test_micro_batches_are_sorted_by_length(tokenizer, monkeypatch):
+    """Less padding, same step: the order the answers arrive in does not matter."""
+    monkeypatch.setattr(torch, "autocast", lambda *a, **kw: contextlib.nullcontext())
+    from turbo_rl.trainer import ddp
+
+    seen, collate = [], ddp.collate
+
+    def spy(tok, rollouts, *a, **kw):
+        seen.append([len(r.token_ids) for r in rollouts])
+        return collate(tok, rollouts, *a, **kw)
+
+    rollouts, adv = _batch()
+    one, two = _trainer(tokenizer), _trainer(tokenizer)
+    one.step(rollouts, adv)
+    monkeypatch.setattr(ddp, "collate", spy)
+    two.step(rollouts[::-1], adv[::-1])
+    flat = [n for micro in seen for n in micro]
+    assert len(seen) > 1 and flat == sorted(flat) and len(set(flat)) > 1
+    _assert_same(_weights(one), _weights(two), 1e-5)
+
+
+def _fp16_trainer(tokenizer, **train):
+    cfg = Config.model_validate({"model": {"dtype": "fp16"},
+                                 "train": {"learning_rate": 1e-3, "micro_batch": 2, **train}})
+    return Trainer(cfg, tokenizer, make_model(tokenizer))
+
+
+def test_fp16_scale_leaves_the_gradient(tokenizer):
+    """The scaled fp16 step reports the gradient norm of the unscaled float32 one."""
+    half = _fp16_trainer(tokenizer)
+    assert half.loss_scale > 1
+    a = half.step(*_batch())
+    with pytest.MonkeyPatch.context() as mp_:
+        mp_.setattr(torch, "autocast", lambda *a, **kw: contextlib.nullcontext())
+        b = _trainer(tokenizer).step(*_batch())
+    assert a["grad_norm"] == pytest.approx(b["grad_norm"], rel=0.02)
+    assert not a["skipped_step"]
+
+
+def test_fp16_overflow_skips_the_step_and_recovers(tokenizer):
+    t = _fp16_trainer(tokenizer)
+    before = _weights(t)
+    t.loss_scale = 2.0 ** 40
+    out = t.step(*_batch())
+    assert out["skipped_step"] and out["grad_norm"] is None
+    assert t.loss_scale == 2.0 ** 39 and t.version == 1 and not t.opt.state
+    _assert_same(before, _weights(t), 0)
+    other = _fp16_trainer(tokenizer)
+    other.load_state_dict(t.state_dict())
+    assert other.loss_scale == t.loss_scale
+    t.loss_scale = 16.0
+    assert not t.step(*_batch())["skipped_step"]
+    assert any(not torch.equal(before[n], w) for n, w in t.weights())
+
+
+def test_non_finite_loss_stops(tokenizer):
+    t = _fp16_trainer(tokenizer)
+    with torch.no_grad():
+        next(t.model.parameters()).fill_(float("nan"))
+    with pytest.raises(FloatingPointError):
+        t.step(*_batch())
+
+
 def test_step_without_signal_keeps_the_weights(tokenizer):
     rollouts, _ = _batch()
     t = _trainer(tokenizer)

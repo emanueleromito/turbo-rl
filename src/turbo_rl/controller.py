@@ -116,7 +116,7 @@ async def agreement_check(cfg, engine, trainer, problems) -> float:
     if not gaps:  # no tokens to compare: the check cannot pass
         raise RuntimeError("agreement check failed: the engine returned no tokens")
     gap = sum(gaps) / len(gaps)
-    if gap > cfg.check.agreement_max_gap:
+    if not gap <= cfg.check.agreement_max_gap:  # also stops on NaN
         raise RuntimeError(
             f"agreement check failed: mean |engine - trainer| log-prob {gap:.4f} nats > "
             f"{cfg.check.agreement_max_gap} over {len(gaps)} tokens of {len(done)} answers")
@@ -279,8 +279,9 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None) -> dict
                     "scheduler": scheduler.state_dict(), "sampler": sampler.state_dict(),
                     "selector": selector.state_dict() if selector else None,
                     "rng": _rng_state(), "elapsed_s": time.monotonic() - t_start, **counters()})
-        _save_final(trainer, run_dir / "final")
-        tokenizer.save_pretrained(run_dir / "final")
+        if cfg.run.save_final:
+            _save_final(trainer, run_dir / "final")
+            tokenizer.save_pretrained(run_dir / "final")
         rewards = [r["reward_mean"] for r in records[-20:]]
         return {"metrics": records, "n_gpus": getattr(engine, "world", 1), "startup_s": startup_s,
                 "agreement_check_gap": start_gap,

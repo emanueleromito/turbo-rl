@@ -1,0 +1,60 @@
+# Speed comparison with TRL in a bigger setting: Qwen3-4B, thinking mode, 2,048-token answers, one
+# 80 GB GPU. The TRL side (scripts/train_trl.py) reads this file too. The rest is as in
+# pilot_carryover.yaml. Too few steps to say anything about quality.
+run:
+  name: big_carryover
+  seed: 1
+  steps: 15
+  output_dir: runs
+  save_final: false
+model:
+  name: Qwen/Qwen3-4B
+  revision: 1cfa9a7208912126459214e8b04321603b3df60c
+  dtype: bf16
+  max_model_len: 4096
+  thinking: true
+  gradient_checkpointing: true
+  lora:
+    enabled: true
+    rank: 32
+    alpha: 64
+mode: carryover
+rollout:
+  backend: vllm
+  group_size: 8
+  prompts_per_step: 8
+  max_new_tokens: 2048
+  temperature: 1.0
+  straggler_stop: false
+  engine_memory_fraction: 0.4
+train:
+  learning_rate: 2.0e-6
+  warmup_steps: 10
+  micro_batch: 4
+  clip_epsilon: 0.2
+  max_grad_norm: 1.0
+  max_version_lag: 2  # default 1
+tasks:
+  source: rlvr_taskgen
+  languages: [all]
+  train_tasks: [chain_sum, products, gcd, prime_factorization, fraction_simplification,
+                simple_equations, time_intervals, maze, spiral_matrix, isomorphic_strings]
+  held_out_tasks: [lcm, count_primes, number_filtering, polynomial_multiplication,
+                   advanced_geometry, binary_matrix, rotate_matrix, largest_island,
+                   palindrome_generation, string_insertion]
+  items_per_task: 240
+  problem_seed: 42
+  min_level: 2
+  selector: "off"
+rewards:
+  guards: [answer_tag, format_bonus, min_working, drop_truncated]
+  format_bonus: 0.1
+  min_working_chars: 50
+eval:
+  every_steps: 200
+  seeds_per_task: 0  # no evals
+  benchmarks: []
+  max_new_tokens: 2048
+check:
+  agreement_samples: 16  # default 64; fewer paid seconds
+  agreement_max_gap: 0.05  # default 0.02; bf16 gave 0.029 on 0.6B, and TRL runs bf16

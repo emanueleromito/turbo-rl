@@ -16,6 +16,7 @@ class RunConfig(_Model):
     seed: int = 0
     steps: int = 200
     output_dir: str = "runs"
+    save_final: bool = True  # False: a speed run, the trained model is not written
 
 
 class LoraConfig(_Model):
@@ -31,6 +32,7 @@ class ModelConfig(_Model):
     revision: str | None = None  # hub commit sha
     max_model_len: int | None = None  # engine context length; None = model default
     gradient_checkpointing: bool = False
+    thinking: bool = False  # chat template's thinking mode, where it has one
 
 
 class RolloutConfig(_Model):

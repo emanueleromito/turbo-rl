@@ -122,6 +122,13 @@ def test_train_eval_report(tmp_path, model_dir):
     assert header.startswith("run\t") and row.startswith("smoke\t")
 
 
+def test_save_final_off(tmp_path, model_dir):
+    path = _edit(_config(tmp_path, model_dir), "nosave", run={"steps": 1, "save_final": False})
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "nosave"
+    assert (run / "summary.json").exists() and not (run / "final").exists()
+
+
 def test_strict_mechanisms_end_to_end(tmp_path, model_dir):
     path = _edit(_config(tmp_path, model_dir), "strict", run={"steps": 4},
                  rollout={"over_request": 1.5, "long_queue": True, "straggler_stop": True},
