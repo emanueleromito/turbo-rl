@@ -1,165 +1,199 @@
 # Architecture
 
-turbo-rl trains language models with reinforcement learning on tasks a program can check
-(GRPO-style), on one GPU or on several machines. Its aim is to waste as little GPU time as
-possible on small budgets, and to show where the time goes. Every GPU does both jobs
-(generating and training), so the same code runs at every scale. Not covered: dedicated
-generation-only or training-only GPU pools, tool-using agents, special handling for
-mixture-of-experts models, a new RL algorithm, custom kernels. The model must fit on one GPU
-beside its trainer share.
+turbo-rl trains language models with reinforcement learning on tasks whose answers a program can
+check, using GRPO. It is built for small GPU budgets: the goal is to keep every GPU busy and to
+show where the time goes when it isn't. Each GPU both generates answers and trains on them, so
+the same code runs on one GPU or across several machines. The model has to fit on a single GPU
+next to its share of the trainer.
 
-Five choices:
+The design rests on a few ideas. A step ends as soon as enough answer groups are finished, so a
+handful of very long answers can't hold the batch hostage. When only a few answers are still
+being generated, the idle capacity goes to computing gradients on the groups that are already
+done. An optional selector steers sampling away from tasks where every answer gets the same score,
+since those groups teach nothing. Every answer records which weights produced it, and the engine's
+probabilities are checked against the trainer's, so correctness can be measured rather than
+assumed. Evaluation problems come from a seed range that training never touches.
 
-- **Keep the generation batch full.** A step ends when enough groups are done; slow answers are deferred or carried over.
-- **Fill the tail with training.** When few answers are still generating, the GPUs start computing gradients on finished groups.
-- **Do not generate answers that teach nothing.** An optional selector moves sampling away from task buckets where every answer gets the same score.
-- **Make correctness measurable.** Every answer records which weights produced it, and the engine's and trainer's probabilities are compared.
-- **Make evaluation leak-free by construction.** Tasks come from seeds; evaluation seeds are never used for training.
-
-Why these choices: [BACKGROUND.md](BACKGROUND.md).
+Tool-using agents, mixture-of-experts models, dedicated generation or training pools and custom
+kernels are out of scope.
 
 ## Components
 
-One loop, six components. The two that need a GPU share one pool.
-
 | Component | Job | Code |
 |---|---|---|
-| Task source | Builds a problem from (task, seed, language, difficulty) and scores answers | `tasks/` |
-| Prompt selector | Picks which task buckets to sample, from recent reward variance (off by default) | `selector.py` |
-| Rollout engine | Generates answers; vLLM, or transformers for tests and CPU | `engine/` |
-| Reward workers | CPU process pool that scores each answer as it finishes | `rewards/` |
-| Trajectory buffer | Tokens, engine log-probabilities, weight version, reward per answer | `buffer.py` |
-| Trainer | PyTorch GRPO update, LoRA optional | `trainer/` |
-| Scheduler, controller | Over-request, long queue, tail fill, weight sync; step loop, eval, checkpoints | `scheduler.py`, `controller.py` |
-| Profiler | Assigns every GPU-second to generate, train, sync or idle | `profiler/` |
+| Task source | Builds a problem from task, seed, language and difficulty, and scores answers | `tasks/` |
+| Prompt selector | Chooses which task buckets to sample from recent reward variance (off by default) | `selector.py` |
+| Rollout engine | Generates answers with vLLM, or with transformers for tests and CPU runs | `engine/` |
+| Reward workers | A CPU process pool that scores each answer as soon as it finishes | `rewards/` |
+| Trajectory buffer | Stores tokens, engine log-probabilities, weight version and reward per answer | `buffer.py` |
+| Trainer | The PyTorch GRPO update, with optional LoRA | `trainer/` |
+| Scheduler and controller | Over-request, long queue, tail fill and weight sync; the step loop, evaluation and checkpoints | `scheduler.py`, `controller.py` |
+| Profiler | Assigns every GPU-second to generating, training, syncing or idle | `profiler/` |
 
-Every GPU hosts one engine replica and one trainer rank. Orchestration is plain Python: asyncio
-for requests, one worker process per GPU, ZeroMQ between machines.
+Each GPU runs one worker process that holds an engine replica and a trainer rank. Orchestration is
+plain Python: asyncio for requests, multiprocessing on one machine and ZeroMQ between machines.
+Config keys and their defaults are defined in `src/turbo_rl/config.py`.
 
 ## Rollout engine
 
-- **A step closes on count.** The engine keeps a fixed number of requests in flight. The step closes when the required number of complete groups has finished.
-- **Unfinished answers.** In strict mode their prompts go to a long queue and rerun together later. In carry-over mode they keep decoding and join a later batch.
-- **One weight version per answer.** With LoRA, the old adapter stays loaded until the answers that started on it finish; new requests use the new adapter (`max_version_lag + 1` adapters are loaded at most).
-- **Groups share a prompt.** The G answers to one prompt share the prefix cache.
-- **Straggler stop** (`rollout.straggler_stop`, off by default). When at least 75% of a group's answers have finished and the unfinished ones are all past 128 tokens, those are stopped; at most 5% of the engine's slots per step (as in TailRoll). A stopped answer's loss is masked after its last token. Answers that hit the token limit are left out of the loss (guard `drop_truncated`).
-- **One engine per GPU.** Moving requests between engines mid-decode is not implemented. Speculative decoding is not implemented.
+The engine keeps a fixed number of requests in flight, and a step closes once the required number
+of complete groups has come back. What happens to the unfinished answers depends on the mode. In
+strict mode their prompts go to a long queue and are rerun together later; in carry-over mode they
+keep decoding and join a later batch.
+
+Each answer is generated by a single weight version. With LoRA, the old adapter stays loaded until
+the answers that started on it are finished, while new requests use the new adapter, so at most
+`max_version_lag + 1` adapters are loaded at once. The G answers to one prompt share the prefix
+cache.
+
+Straggler stopping is available but off by default (`rollout.straggler_stop`). When at least 75%
+of a group has finished and the remaining answers are all past 128 tokens, those answers are cut
+off, up to 5% of the engine's slots per step, as in TailRoll. A stopped answer's loss is masked
+after its last token. Answers that hit the token limit are left out of the loss by the
+`drop_truncated` guard.
+
+There is one engine per GPU. Moving requests between engines mid-decode and speculative decoding
+are not implemented.
 
 ## GPU scheduling
 
-Every GPU runs one worker process holding an engine replica and a trainer rank. The trainer
-ranks form one PyTorch DDP job (NCCL). Strict mode is the default.
+The trainer ranks form one PyTorch DDP job over NCCL. Strict mode is the default.
 
 |  | Strict | Carry-over |
 |---|---|---|
 | Data | Fully on-policy | Up to `max_version_lag` weight versions old |
 | Fine-tuning | Full or LoRA | LoRA only |
-| In-flight requests | 1.25 times the step's requirement | 1.5 times |
-| When a step closes | Slow prompts go to a long queue | Running answers keep decoding |
+| Requests in flight | 1.25 times what the step needs | 1.5 times |
+| When a step closes | Slow prompts go to the long queue | Running answers keep decoding |
 | Generation during the update | Paused | Continues |
 
-**Strict mode**
+In strict mode the scheduler launches 1.25 times the prompts a step needs, each with G answers,
+keeps the first groups to finish and moves the rest to the long queue. Once the queue holds a full
+step's worth of prompts, they run together without over-request, so slow prompts are delayed but
+never dropped (this is RollPacker's tail batching). Tail fill starts when half the needed groups
+are scored and fewer than half the engine's slots are busy: the trainer ranks begin computing
+gradients on the finished groups. The optimizer still steps only once, after the last group, so
+the update is identical to a normal on-policy step. The new weights are then copied into each
+engine on its own GPU before the next step starts.
 
-1. Launch 1.25 times the prompts the step needs, each with G answers.
-2. Keep the first groups to finish. Cancel the others and move their prompts to the long queue.
-3. When the long queue holds a full step of prompts, run them together with no over-request. Slow prompts are delayed, never dropped (RollPacker's tail batching).
-4. Tail fill: once half of the needed groups are scored and fewer than half of the engine's slots are busy, trainer ranks compute gradients on finished groups. The one optimizer step happens after the last group, so the update equals a normal on-policy step.
-5. Copy new weights into each engine on its own GPU, then start the next step.
+In carry-over mode the engines keep 1.5 times the step's requirement in flight. When enough groups
+are scored the trainer updates while the engines keep decoding. The new adapter is loaded next to
+the old one and running answers finish on the old one. A group older than `max_version_lag` is
+dropped and its prompt goes back in the queue.
 
-**Carry-over mode**
+Each engine may use `rollout.engine_memory_fraction` of GPU memory (0.45 by default), and the
+trainer rank gets the rest. There is no separate orchestrator: rank 0 also runs the controller.
 
-1. Engines hold 1.5 times the step's requirement in flight.
-2. When enough groups are scored, the trainer updates while engines keep decoding.
-3. The new adapter is loaded beside the old one. Running answers finish on the old one.
-4. A group older than `max_version_lag` is dropped and its prompt re-queued.
+## Several machines
 
-**Memory split.** Each engine may use `rollout.engine_memory_fraction` of GPU memory (default 0.45); the trainer rank uses the rest.
+Each machine runs one worker per GPU and all workers join a single training job. Weights never
+cross the network. DDP exchanges gradients (only adapter gradients with LoRA), and each engine
+copies its weights from the trainer rank on the same GPU.
 
-**No orchestrator.** One machine: Python multiprocessing. Several: SSH or Slurm. Rank 0 also runs the controller.
+The controller talks to the workers over ZeroMQ. It sends prompts and receives token ids,
+log-probabilities and rewards, and a per-run token (`TURBO_RL_TOKEN`) authenticates the workers.
+Each machine scores its own answers with a local reward pool, and each rank trains on what its own
+GPU generated; the controller only moves answers around to even out the counts. The long queue,
+the step counter and the weight version all live in the controller.
 
-## Running on several machines
+`cluster.launcher` can be `local` (the default), `ssh` (a hosts file, passwordless SSH, and the
+same package and model path on every machine) or `slurm` (via `srun`). A lost worker stops the
+run. A checkpoint with weights, optimizer, queues, random state and step is written every
+`cluster.checkpoint_every_steps` steps, and `turbo-rl train <config> --resume <run_dir>` picks up
+from it. Each worker profiles locally; the controller merges the logs after correcting timestamps
+with a clock offset measured at start.
 
-Each machine runs one worker per GPU; all workers join one training job.
-
-- **Weights never travel over the network.** DDP exchanges gradients (adapter gradients with LoRA). Each engine copies weights from the trainer rank on its own GPU.
-- **Messages.** The controller (rank 0) talks to workers over ZeroMQ: prompts out; token ids, log-probabilities and rewards back. A per-run token (`TURBO_RL_TOKEN`) authenticates workers.
-- **Scoring is local.** Each machine runs its own reward pool.
-- **Balanced batches.** Each rank trains on answers generated on its own GPU; the controller moves answers only to even out counts.
-- **One queue, one counter.** The long queue, step counter and weight version live in the controller.
-- **Launch.** `cluster.launcher`: `local` (default), `ssh` (hosts file, passwordless SSH, same package and model path on every machine), `slurm` (`srun`).
-- **Failures.** A lost worker stops the run. A checkpoint is written every `cluster.checkpoint_every_steps` steps (weights, optimizer, queues, random state, step); `turbo-rl train <config> --resume <run_dir>` continues from it.
-- **Profiler.** Each worker logs locally; timestamps are corrected with a clock offset measured at start; the controller merges the logs.
-
-With full fine-tuning, gradient exchange depends on network speed. Fallback: LoRA.
+With full fine-tuning the gradient exchange is limited by the network, so LoRA is the fallback on
+slow links.
 
 ## Staleness and correctness
 
-**Recorded per answer:** token ids, the engine's log-probability per sampled token, the weight version, the reward.
+For every answer the buffer records the token ids, the engine's log-probability for each sampled
+token, the weight version and the reward.
 
-**Fresh data (version lag 0).** One optimizer step per batch. The policy ratio compares the trainer's log-probabilities with a detached copy of themselves, so it is 1 at the update and the engine's numbers are not used (as TRL's GRPO loss with one iteration).
+On fresh data there is one optimizer step per batch. The policy ratio compares the trainer's
+log-probabilities with a detached copy of themselves, so it equals 1 at the update and the
+engine's numbers aren't used. This matches TRL's GRPO loss with a single iteration.
 
-**Lagged data (carry-over only).** The decoupled objective of AReaL:
+Lagged data only occurs in carry-over mode, and it is trained with AReaL's decoupled objective:
 
     L = -E[ w * min(r*A, clip(r, 1-eps, 1+eps)*A) ],  r = pi_theta / pi_prox,  w = min(pi_prox / pi_behav, cap)
 
-The proximal policy is the trainer's weights before the update, the behaviour policy is the engine's recorded log-probabilities. `eps` is `train.clip_epsilon` (0.2), `cap` is `train.is_weight_cap` (2.0). `w` is per token and detached.
+Here the proximal policy is the trainer's weights before the update and the behaviour policy is
+given by the engine's recorded log-probabilities. `eps` is `train.clip_epsilon` (0.2) and `cap` is
+`train.is_weight_cap` (2.0); `w` is computed per token and detached. Groups older than
+`train.max_version_lag` (1 by default) are dropped and re-queued, and the share of lagged tokens
+is logged every step.
 
-**Staleness bound.** `train.max_version_lag` (default 1). Older groups are dropped and re-queued. The profiler reports the share of lagged tokens per step (`lagged_token_share`).
+Before the first update, the agreement check generates `check.agreement_samples` answers (64 by
+default) and compares the engine's and the trainer's log-probabilities on the sampled tokens. If
+the mean absolute difference is above `check.agreement_max_gap` (0.02 nats by default), or is NaN,
+the run stops. The same statistic is logged at every step with a warning when it goes over.
 
-**Agreement check.** Before the first update, `check.agreement_samples` answers (default 64) are generated and the engine's and trainer's log-probabilities on the sampled tokens are compared. The run stops if the mean absolute difference is above `check.agreement_max_gap` (default 0.02 nats; NaN also stops it). The same statistic is logged every step, with a warning above the limit.
-
-**Sampling.** Temperature 1.0 (`rollout.temperature`), no top-p or top-k.
-
-**Precision.** `model.dtype`: `bf16` (default) or `fp16`. fp16 skips a step when the gradient norm is not finite.
-
-**Reproducibility.** Config, seeds and package versions are logged per run. Sampling is seeded per request from the run seed, step and prompt index.
+Sampling uses temperature 1.0 with no top-p or top-k, and each request gets its own seed derived
+from the run seed, the step and the prompt index. `model.dtype` is `bf16` by default or `fp16`; in
+fp16 a step is skipped when the gradient norm isn't finite. Config, seeds and package versions are
+logged with every run.
 
 ## Tasks, rewards and evaluation
 
-A task name, a seed and a language fully determine a problem.
+A task name, a seed and a language fully determine a problem. Two task sources exist
+(`tasks.source`): `rlvr_taskgen`, which wraps the rlvr-taskgen package, and `jsonl`, which reads a
+fixed file and scores by exact match after stripping whitespace (the format is described in
+`tasks/jsonl.py`).
 
-**Task sources** (`tasks.source`): `rlvr_taskgen` (wraps `rlvr-taskgen`, installed from a checkout) and `jsonl` (a fixed file, scored by exact match after stripping spaces; format in `tasks/jsonl.py`). A source has `tasks()`, `languages(task)`, `build(...)` and `score(...)`.
+Training seeds run from 0 to 999,999,999 and evaluation seeds start at 1,000,000,000; the training
+sampler raises if it is handed an evaluation seed. Tasks listed in `tasks.held_out_tasks` are never
+trained on in any language, and benchmarks in `eval.benchmarks` are JSONL files used only for
+evaluation.
 
-**Splits**
+With `tasks.matched: true` the sequence of problems depends only on the run seed, the task list and
+`items_per_task`, so runs that differ only in language see the same problems in the same order.
+This forces the selector off. Batches can still differ a little, because over-request depends on
+timing, but the logs keep the prompts of every step.
 
-- Training seeds: 0 to 999,999,999. Evaluation seeds: from 1,000,000,000. The training sampler raises on an evaluation seed.
-- `tasks.held_out_tasks` are never used for training in any language; the sampler raises on them.
-- Benchmarks (`eval.benchmarks`) are JSONL files used for evaluation only.
+Reward guards (`rewards.guards`) are applied in order, and the defaults reproduce the rlvr-taskgen
+multilingual pilot. `answer_tag` scores only the text inside the `<answer>` tag. `format_bonus`
+adds `rewards.format_bonus` (0.1) for a well-formed reply. `min_working` pays out only if at least
+`rewards.min_working_chars` (50) characters of working come before the answer tag, and
+`drop_truncated` keeps replies that hit the token limit out of the loss.
 
-**Matched runs.** With `tasks.matched: true`, the (task, seed, difficulty) sequence depends only on the run seed, the task list and `items_per_task`, so runs that differ in language see the same problems in the same order. The selector is forced off. Batch composition can still differ slightly (over-request depends on timing); the logs hold the prompts per step.
+A group whose answers all got the same reward has zero advantage, adds nothing to the loss and is
+skipped; its share is logged as `zero_variance_share`. The adaptive selector (`tasks.selector:
+adaptive`) uses this signal per bucket of task, difficulty and language. It keeps a moving average
+(smoothing 0.1) of how often a bucket's groups have identical rewards and samples each bucket with
+weight one minus that share, with a floor of 0.1.
 
-**Reward guards** (`rewards.guards`, applied in order; defaults reproduce the multilingual pilot):
+Reward workers run in a process pool with a timeout of `rewards.timeout_seconds` (5) per answer. A
+timeout or a checker error scores 0 and is counted.
 
-1. `answer_tag`: score only the text inside the `<answer>` tag.
-2. `format_bonus`: add `rewards.format_bonus` (0.1) for a well-formed reply.
-3. `min_working`: pay out only if at least `rewards.min_working_chars` (50) characters come before the answer tag.
-4. `drop_truncated`: exclude replies that hit the token limit from the loss.
-
-**Zero-variance groups.** A group whose answers all got the same reward has zero advantage; it adds exactly 0 to the loss and is not trained on. The share is logged as `zero_variance_share`.
-
-**Prompt selector** (`tasks.selector: adaptive`). Works on buckets (task, difficulty, language). For each bucket: a moving average (smoothing 0.1) of the share of groups with identical rewards; sampling weight = 1 minus that share, floor 0.1.
-
-**Reward workers.** Process pool, `rewards.timeout_seconds` (5) per answer. A timeout or checker error scores 0 and is counted.
-
-**Evaluation.** Every `eval.every_steps` (50) and at the end: greedy decoding on `eval.seeds_per_task` (100) evaluation seeds per training task and per held-out task, plus each benchmark, per language.
+Every `eval.every_steps` steps (50) and at the end of the run, the model is evaluated with greedy
+decoding on `eval.seeds_per_task` evaluation seeds (100) for each training and held-out task, and
+on each benchmark, per language.
 
 ## Measurement
 
-The profiler is always on. Two sources: the engine reports busy slots, the trainer reports forward and backward passes; a background thread samples NVML utilisation and memory at 20 Hz as a cross-check. NVML only says a kernel was running, not that it did useful work.
+The profiler is always on. The engine reports its busy slots and the trainer reports its forward
+and backward passes, while a background thread samples NVML utilisation and memory at 20 Hz as a
+cross-check. Keep in mind that NVML only tells you a kernel was running, not that it was doing
+useful work.
 
 | Metric | Definition |
 |---|---|
-| GPU time split | Share of each step spent generating, training, syncing weights, or idle, per GPU |
-| Slot fill | Mean busy decode slots divided by maximum slots, while generating |
-| Bubble ratio | 1 minus total engine busy time divided by (engines times step duration), as in TailRoll |
-| Tokens per second | Generated tokens divided by wall-clock time |
+| GPU time split | Share of each step spent generating, training, syncing weights or idle, per GPU |
+| Slot fill | Mean busy decode slots over maximum slots, while generating |
+| Bubble ratio | 1 minus total engine busy time over engines times step duration, as in TailRoll |
+| Tokens per second | Generated tokens over wall-clock time |
 | Step time | Wall-clock seconds per optimizer step |
 | Time to target | Wall-clock time until the 20-step mean training reward first reaches a set value |
-| Zero-variance share | Share of groups where every answer scored the same |
-| Lagged-token share | Share of trained tokens from an older weight version |
+| Zero-variance share | Share of groups in which every answer scored the same |
+| Lagged-token share | Share of trained tokens that came from an older weight version |
 | Engine-trainer gap | Mean absolute log-probability difference, in nats |
-| GPU-hours | GPUs times wall-clock hours, including start-up |
+| GPU-hours | GPUs times wall-clock hours, start-up included |
 
-`turbo-rl profile -- <command>` wraps any command (for example a TRL run) with the NVML sampler and a wall clock, so baselines are measured with the same instrument.
+`turbo-rl profile -- <command>` wraps any other command, a TRL run for example, with the same NVML
+sampler and wall clock, so baselines are measured with the same instrument.
 
-**Ablation ladder.** Each mechanism is one config flag: (1) plain synchronous loop (`configs/pilot_sync.yaml`), (2) over-request and long queue, (3) tail fill, (4) carry-over mode, (5) adaptive selector.
+Each mechanism can be switched on by its own config flag, which makes it possible to add them one
+at a time: the plain synchronous loop (`configs/pilot_sync.yaml`), then over-request with the long
+queue, tail fill, carry-over and finally the adaptive selector.
