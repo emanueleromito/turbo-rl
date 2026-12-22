@@ -178,12 +178,12 @@ def main(argv=None) -> int:
     fig, ax = plt.subplots(figsize=(3.4, 1.8))
     big = [
         ("turbo-rl, skips groups", [s["step_time_s"] for s in t_steps], COLOURS[1], "-"),
-        ("turbo-rl, all groups", [s["step_time_s"] for s in z_steps], COLOURS[2], "-."),
+        ("turbo-rl, all groups", [s["step_time_s"] for s in z_steps], COLOURS[2], "-"),
         (
             "TRL",
             [s["step_time_s"] for s in _jsonl(rdir / "train" / "step_times.jsonl")],
             COLOURS[0],
-            "--",
+            "-",
         ),
     ]
     for name, ys, c, ls in big:
