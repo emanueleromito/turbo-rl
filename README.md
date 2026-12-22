@@ -2,7 +2,8 @@
 
 turbo-rl does RL post-training of language models on verifiable tasks with GRPO. It is meant for
 small GPU budgets, keeps track of where every GPU-second goes, and runs the same code on one GPU
-or on several machines, since every GPU both generates and trains.
+or on several machines, since every GPU both generates and trains. To get started, follow
+[docs/TUTORIAL.md](docs/TUTORIAL.md).
 
     make install
     make test

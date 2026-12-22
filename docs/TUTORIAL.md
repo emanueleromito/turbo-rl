@@ -1,0 +1,129 @@
+# Tutorial
+
+This walks through a first training run, from installing the package to reading the results, and
+then shows how to bring your own tasks and how to use more than one GPU. Every config key used
+here is defined, with its default, in `src/turbo_rl/config.py`.
+
+## Install and check
+
+    make install
+    make test
+
+`make install` makes a Python 3.12 virtual environment in `.venv` and installs the package with
+its dev tools. The default task source is a multilingual fork of Reasoning Gym, which is installed
+from a checkout next to this one:
+
+    uv pip install -e ../rlvr-taskgen
+
+vLLM, the fast generation engine, is only installed on Linux. On other systems you can still run
+the tests, because they train a tiny random model on the CPU with the slower Hugging Face backend
+(`rollout.backend: hf`). `tests/test_controller.py` is the end-to-end run, and its `_config`
+function is a working example of the smallest possible config.
+
+## A first run
+
+Start from `configs/pilot_strict.yaml`. It trains Qwen3-0.6B-Base on ten Reasoning Gym tasks in
+every language the task source has, and keeps ten other tasks aside for evaluation. Copy it, give
+the run a name and lower `run.steps` while you try things out:
+
+    cp configs/pilot_strict.yaml configs/my_run.yaml
+    turbo-rl train configs/my_run.yaml
+
+The command uses every GPU it can see. The run writes everything into `runs/<run.name>/`:
+
+| File | What it holds |
+|---|---|
+| `config.yaml` | The full config after defaults were filled in |
+| `steps.jsonl` | One record per step: reward, step time, GPU time split, slot fill, staleness |
+| `eval.jsonl` | Accuracy per task and language at each evaluation |
+| `gpu.jsonl` | NVML samples |
+| `events.jsonl` | When each GPU started and stopped generating, training and syncing |
+| `summary.json` | Totals for the run, package versions and the agreement check result |
+| `checkpoints/` | Training state every `cluster.checkpoint_every_steps` steps |
+| `final/` | The trained model and tokenizer, unless `run.save_final` is false |
+
+Before the first update the run checks that the engine and the trainer agree on the
+log-probabilities of a few sampled answers. If they don't, it stops with an error that gives the
+gap. In that case try `model.dtype: fp16` first. Raising `check.agreement_max_gap` also works,
+but then you are training with a known mismatch, so do it on purpose.
+
+## Reading the results
+
+`turbo-rl report` prints one row per run as a tab-separated table: step time, GPU-hours, the share
+of GPU time spent generating, training, syncing and idle, how full the engines were, tokens per
+second, the mean reward over the last 20 steps and the last evaluation:
+
+    turbo-rl report runs/my_run runs/other_run
+    turbo-rl report runs/my_run --target 0.6
+
+With `--target`, the table also gives the seconds until the 20-step mean reward first reached
+that value, which is a better way to compare two configs on speed than step time alone. `turbo-rl eval runs/my_run`
+runs the evaluation again on the saved model and appends the rows to `eval.jsonl`.
+
+## Choosing a mode
+
+`mode: strict` is fully on-policy. Each step asks for a few more answer groups than it needs
+(`rollout.over_request`, 1.25 by default), closes once enough have finished and throws the rest
+away. `mode: carryover` keeps the unfinished answers and lets them finish in the next step, so less
+generation is wasted, at the price of training on answers that are up to `train.max_version_lag`
+weight versions old. Each answer is still generated with a single set of weights. Start with
+strict, and switch to carry-over when the step time is dominated by a few long answers.
+
+Groups where every answer got the same reward carry no learning signal and are skipped. If most
+groups end up like that, the tasks are too easy or too hard for the model. `tasks.selector:
+adaptive` samples less often from the tasks, difficulties and languages whose groups keep coming
+back with no signal, while still visiting each of them now and then.
+
+## Your own tasks
+
+Set `tasks.source: jsonl` and point `tasks.path` at a file with one problem per line:
+
+    {"task": "add", "seed": 0, "language": "en", "prompt": "What is 2 + 3?", "answer": "5"}
+
+`difficulty` and `system` are optional. The file must hold every task, seed and language the
+sampler will ask for, which means `tasks.items_per_task` seeds per task and language for training
+plus the evaluation seeds for the held-out tasks. An answer scores 1.0 when the text inside the
+model's last `<answer>...</answer>` tag equals the gold answer after trimming spaces, and 0.0
+otherwise, so the prompt or the system message has to ask for that tag. The reward guards in
+`rewards.guards` add a small bonus for a well-formed reply and give nothing to replies with no
+working before the answer; `src/turbo_rl/rewards/guards.py` explains each one.
+
+## Resuming
+
+A stopped run can go on from its last checkpoint:
+
+    turbo-rl train configs/my_run.yaml --resume runs/my_run
+
+The steps after the checkpoint are run again and their old records are dropped, so the logs read
+as if the run had never stopped.
+
+## More GPUs and machines
+
+On one machine nothing changes: with more than one visible GPU the run starts one worker per GPU,
+and each worker both generates and trains. `rollout.prompts_per_step` is the global batch, split
+across the workers, so the same config trains on the same amount of data on any number of GPUs.
+
+For several machines over SSH, list them in a file, one per line, with the machine you launch
+from among them:
+
+    cluster:
+      launcher: ssh
+      hosts_file: hosts.txt
+      controller_port: 5555
+
+Each host needs passwordless SSH, the repository installed at the same path with the same Python,
+and a route back to the launching machine on `controller_port`. Under Slurm, set
+`cluster.launcher: slurm` and run `turbo-rl train` inside the allocation, from a batch script; it
+starts the workers itself with `srun`, one per GPU on every node.
+
+## Profiling other trainers
+
+`turbo-rl profile` measures any command with the same NVML sampler, which is how turbo-rl was
+compared with other trainers:
+
+    turbo-rl profile --name trl_run -- python scripts/train_trl.py configs/my_run.yaml \
+        --model /path/to/model/snapshot --out runs/trl_run/train
+
+It writes `gpu.jsonl` and `summary.json` under `runs/<name>/`. `scripts/train_trl.py` runs TRL's
+GRPO with the model, answer length, thinking mode and LoRA settings of a turbo-rl config, and
+`scripts/compare_efficiency.py` puts the profiled run and turbo-rl runs side by side in one table.
