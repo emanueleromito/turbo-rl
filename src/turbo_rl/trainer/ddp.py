@@ -161,11 +161,14 @@ class Trainer:
     def accumulate(self, rollouts, advantages: list[float]) -> None:
         """Add the gradients of these rollouts to the current step, as sums over tokens.
         Rollouts out of the loss or with zero advantage add exactly 0 to the loss and its
-        gradient, so they are not forwarded; in-loss ones still count in the token total."""
+        gradient, so they are not forwarded unless `train.train_zero_advantage` is set; in-loss
+        ones always count in the token total."""
         rows = [(r, a) for r, a in zip(rollouts, advantages) if r.in_loss and r.token_ids]
         self._stats[0] += sum(len(r.token_ids) for r, _ in rows)
         # similar lengths together, as TRL: less padding, and the loss is a sum over tokens anyway
-        rows = sorted(((r, a) for r, a in rows if a != 0), key=lambda x: len(x[0].token_ids))
+        keep_zero = self.cfg.train.train_zero_advantage
+        rows = sorted(((r, a) for r, a in rows if a != 0 or keep_zero),
+                      key=lambda x: len(x[0].token_ids))
         self._stats[2] += len(rows)
         self._seen += [r for r in rollouts if r.token_ids and self._fresh(r)]
         for mb in self._micro_batches(rows):

@@ -13,6 +13,7 @@ This costs money. Nothing here runs unless you call `modal run`.
     modal run --detach scripts/modal_run.py --arm B --dtype fp16     # goes to armB-s1-fp16
     modal run scripts/modal_run.py --arm big-download                # CPU only: fetch the 4B model
     modal run --detach scripts/modal_run.py --arm big-turbo          # Qwen3-4B carryover, no evals
+    modal run --detach scripts/modal_run.py --arm big-turbo-zero     # also trains zero-adv. groups
     modal run --detach scripts/modal_run.py --arm big-trl            # the same setting in TRL
     modal run --detach scripts/modal_run.py --arm big-trl --gpus 2   # goes to big-trl2-s1-15steps
     modal run --detach scripts/modal_run.py --arm gpu-test           # tests/test_gpu.py
@@ -64,7 +65,7 @@ FULL_STEPS = 200
 BIG_GPU = "A100-80GB"
 BIG_CONFIG = "configs/big_carryover.yaml"
 BIG = ("Qwen/Qwen3-4B", "1cfa9a7208912126459214e8b04321603b3df60c")
-BIG_ARMS = ("big-turbo", "big-trl")
+BIG_ARMS = ("big-turbo", "big-turbo-zero", "big-trl")
 BIG_STEPS = 15
 BIG_MAX_GPUS = 2
 # Seconds. A full pilot run took about 1.5 h with its evals.
@@ -205,7 +206,8 @@ def download_big() -> str:
     return path
 
 
-def _big_config(src: Path, dst: Path, name: str, seed: int, steps: int, model: str) -> None:
+def _big_config(src: Path, dst: Path, name: str, seed: int, steps: int, model: str,
+                train: dict | None = None) -> None:
     import yaml
 
     cfg = yaml.safe_load(src.read_text(encoding="utf-8"))
@@ -213,6 +215,7 @@ def _big_config(src: Path, dst: Path, name: str, seed: int, steps: int, model: s
         raise SystemExit(f"{src} names a model other than {BIG}")
     cfg["run"].update(name=name, seed=seed, steps=steps, output_dir="/vol/runs")
     cfg["model"].update(name=model, revision=None)
+    cfg["train"].update(train or {})
     dst.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
 
 
@@ -231,7 +234,8 @@ def run_big(arm: str, seed: int, steps: int, gpus: int = 1) -> str:
     out = Path("/vol/runs") / name
     out.mkdir(parents=True, exist_ok=True)
     cfg = Path("/tmp") / f"{name}.yaml"
-    _big_config(Path(REMOTE) / BIG_CONFIG, cfg, name, seed, steps, base)
+    train = {"train_zero_advantage": True} if arm == "big-turbo-zero" else {}
+    _big_config(Path(REMOTE) / BIG_CONFIG, cfg, name, seed, steps, base, train)
     if arm == "big-trl":
         cmd = ["turbo-rl", "profile", "--name", name, "--output-dir", "/vol/runs", "--",
                *(["torchrun", "--nproc_per_node", str(gpus)] if gpus > 1 else ["python"]),

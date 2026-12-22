@@ -56,6 +56,8 @@ class TrainConfig(_Model):
     warmup_steps: int = 0  # linear warm-up, then constant
     micro_batch: int | None = None  # completions per forward; None = the whole step
     max_grad_norm: float = 1.0
+    # also forward and backward answers with zero advantage, as TRL does: same update, more work
+    train_zero_advantage: bool = False
 
 
 class TasksConfig(_Model):

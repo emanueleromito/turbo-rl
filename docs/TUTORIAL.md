@@ -69,7 +69,8 @@ generation is wasted, at the price of training on answers that are up to `train.
 weight versions old. Each answer is still generated with a single set of weights. Start with
 strict, and switch to carry-over when the step time is dominated by a few long answers.
 
-Groups where every answer got the same reward carry no learning signal and are skipped. If most
+Groups where every answer got the same reward carry no learning signal and are skipped
+(`train.train_zero_advantage: true` trains on them anyway, which only costs time). If most
 groups end up like that, the tasks are too easy or too hard for the model. `tasks.selector:
 adaptive` samples less often from the tasks, difficulties and languages whose groups keep coming
 back with no signal, while still visiting each of them now and then.

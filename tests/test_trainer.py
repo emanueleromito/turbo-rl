@@ -191,3 +191,17 @@ def test_two_ranks_equal_one_process(split, lora, tmp_path):
         _assert_same(got["grads"], single["grads"], 1e-4)
         _assert_same(got["weights"], single["weights"], 1e-4)
         assert got["out"] == pytest.approx(single["out"], abs=1e-3)
+
+
+@pytest.mark.parametrize("lora", [False, True])
+def test_train_zero_advantage_changes_work_not_weights(tokenizer, lora, monkeypatch):
+    """Forwarding zero-advantage answers costs a forward and backward but adds a zero gradient."""
+    monkeypatch.setattr(torch, "autocast", lambda *a, **kw: contextlib.nullcontext())
+    rollouts, adv = _batch()
+    skip = _trainer(tokenizer, lora)
+    keep = _trainer(tokenizer, lora, train_zero_advantage=True)
+    a, b = skip.step(rollouts, adv), keep.step(rollouts, adv)
+    assert (a["forwarded_rollouts"], b["forwarded_rollouts"]) == (4, 5)
+    assert a["trained_tokens"] == b["trained_tokens"]
+    assert b["loss"] == pytest.approx(a["loss"], abs=1e-6)
+    _assert_same(_weights(skip), _weights(keep), 1e-6)

@@ -159,7 +159,7 @@ adds `rewards.format_bonus` (0.1) for a well-formed reply. `min_working` pays ou
 `drop_truncated` keeps replies that hit the token limit out of the loss.
 
 A group whose answers all got the same reward has zero advantage, adds nothing to the loss and is
-skipped; its share is logged as `zero_variance_share`. The adaptive selector (`tasks.selector:
+skipped (set `train.train_zero_advantage: true` to forward it anyway, as TRL does); its share is logged as `zero_variance_share`. The adaptive selector (`tasks.selector:
 adaptive`) uses this signal per bucket of task, difficulty and language. It keeps a moving average
 (smoothing 0.1) of how often a bucket's groups have identical rewards and samples each bucket with
 weight one minus that share, with a floor of 0.1.
