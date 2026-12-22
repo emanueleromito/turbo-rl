@@ -1,4 +1,4 @@
-"""Summary writers. Metric definitions follow the table in DESIGN.md, section Measurement."""
+"""Summary writers. Metric definitions: the table in docs/ARCHITECTURE.md, section Measurement."""
 
 from __future__ import annotations
 

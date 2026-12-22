@@ -214,7 +214,11 @@ def main(argv=None) -> int:
     split_tex = "\n".join(tab) + "\n"
     (a.out / "tables" / "split.tex").write_text(split_tex, encoding="utf-8")
 
-    numbers = "% written by scripts/make_report_assets.py; do not edit\n" + "\n".join(m) + "\n"
+    numbers = (
+        "% written by experiments/first-gpu-runs/code/make_report_assets.py; do not edit\n"
+        + "\n".join(m)
+        + "\n"
+    )
     (a.out / "numbers.tex").write_text(numbers, encoding="utf-8")
 
     # --- figure: step time per step ---

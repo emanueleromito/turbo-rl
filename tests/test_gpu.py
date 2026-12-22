@@ -1,10 +1,10 @@
 """GPU tests on one GPU with the vLLM backend: five steps of the pilot model, and the cost of
 serving two LoRA adapters together.
 
-`turbo-rl train` stops with an error when the start-up agreement check fails (DESIGN.md), so a zero
-exit code means it passed; its gap (`agreement_check_gap` in summary.json) and the per-step
-`agreement_gap` in steps.jsonl are checked against the limit. The end-of-run eval is cut to one
-seed per task in English.
+`turbo-rl train` stops with an error when the start-up agreement check fails
+(docs/ARCHITECTURE.md), so a zero exit code means it passed; its gap (`agreement_check_gap` in
+summary.json) and the per-step `agreement_gap` in steps.jsonl are checked against the limit.
+The end-of-run eval is cut to one seed per task in English.
 Runs on Modal with `modal run scripts/modal_run.py --arm gpu-test`; skipped without CUDA and vLLM.
 """
 
@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_two_adapter_throughput(tmp_path, capsys):
     """Tokens per second with every request on one adapter, and with half on each of two.
-    Reports the slowdown; DESIGN.md switches carry-over to draining first when it is over 15%."""
+    Reports the slowdown; docs/TODO.md plans draining old answers first when it is over 15%."""
     import asyncio
     import time
 
