@@ -22,10 +22,11 @@ A First, Incomplete Measurement}
 turbo-rl is a small framework for GRPO training of language models in which generation and
 training share one pool of GPUs. A step closes once enough answer groups have finished, so a few
 long answers can't hold up the batch, and every GPU-second is logged as generating, training,
-syncing or idle. On a 15-step run of Qwen3-4B on two A100s, turbo-rl took \bigTurboStep\,s per
-step against \bigTrlStep\,s for TRL, and kept the GPUs generating \bigGen\% of the time. Part of
-that gap comes from turbo-rl skipping groups with no reward variance, which TRL trains on, and the
-run uses a single seed, so the number is a first measurement rather than a result.
+syncing or idle. On 15-step runs of Qwen3-4B on two A100s, turbo-rl took \bigTurboStep\,s per
+step against \bigTrlStep\,s for TRL. Most of that gap comes from turbo-rl skipping groups with no
+reward variance, which TRL trains on. With those groups trained too, turbo-rl took \zeroStep\,s,
+still \zeroSpeedup\ times faster than TRL. Each setting ran once with one seed, so these are first
+measurements rather than results.
 \end{abstract}
 
 \section{Introduction}
@@ -69,14 +70,15 @@ We trained Qwen3-4B in thinking mode with LoRA (rank 32), 2,048 answer tokens an
 answers each, for \bigSteps\ steps with one seed, on two A100 80\,GB GPUs. turbo-rl ran in
 carry-over mode with an agreement threshold of \agreeMax\ nats over \agreeSamples\ answers. The
 baseline was TRL~\cite{trl} GRPO with vLLM colocated, launched from the same config through our
-own script.
+own script. A third run repeated the turbo-rl one with \texttt{train.train\_zero\_advantage} set,
+so that it also trains on groups whose answers all got the same reward, as TRL does.
 
 \section{Results}
-Table~\ref{tab:runs} lists both runs and Fig.~\ref{fig:steps} shows the time of each step.
+Table~\ref{tab:runs} lists the three runs and Fig.~\ref{fig:steps} shows the time of each step.
 
 \begin{table}[t]
 \centering
-\caption{The two runs. Step time is the mean over all steps, answer length is in tokens,
+\caption{The three runs. Step time is the mean over all steps, answer length is in tokens,
 Tok./GPU-s counts answer tokens per GPU-second, and Util.\ is the mean NVML utilisation over the
 training window.}
 \label{tab:runs}
@@ -92,11 +94,11 @@ training window.}
 \label{fig:steps}
 \end{figure}
 
-turbo-rl took \bigTurboStep\,s per step and TRL \bigTrlStep\,s, a ratio of \bigSpeedup. Answers
-had similar lengths (\bigTurboLen\ against \bigTrlLen\ tokens), and turbo-rl produced
-\bigTurboTokRate\ answer tokens per GPU-second against \bigTrlTokRate. At \$3.20 per A100-hour
-that is \$\bigTurboUsd\ and \$\bigTrlUsd\ per step. Both kept the GPUs busy by NVML, at
-\bigTurboUtil\% and \bigTrlUtil\%.
+With the default setting, turbo-rl took \bigTurboStep\,s per step and TRL \bigTrlStep\,s, a
+ratio of \bigSpeedup. Answers had similar lengths (\bigTurboLen\ against \bigTrlLen\ tokens),
+and turbo-rl produced \bigTurboTokRate\ answer tokens per GPU-second against \bigTrlTokRate. At
+\$3.20 per A100-hour that is \$\bigTurboUsd\ and \$\bigTrlUsd\ per step. Both kept the GPUs busy
+by NVML, at \bigTurboUtil\% and \bigTrlUtil\%.
 
 For turbo-rl, averaged over steps and GPUs, the GPUs spent \bigGen\% of
 the time generating, \bigTrain\% training, \bigSync\% syncing weights and \bigIdle\% idle. The
@@ -107,7 +109,18 @@ The tasks were too easy for this model. On average \bigZeroVarMean\% of the grou
 no reward variance, and in \bigZeroVarAll\ of the \bigSteps\ steps none of them did. turbo-rl
 skips those groups, so its training phase did less work than a trainer that updates on every
 group would. TRL logged a zero-std share of \trlZeroStdMean\% on average, close to turbo-rl's,
-but it still runs the backward pass on those groups.
+but it still runs the forward and backward pass on those groups.
+
+The third run measures what that skipping saves. With
+\texttt{train.train\_zero\_advantage} set, turbo-rl trained on \zeroFwd\ answers per step instead
+of \skipFwd, and the step time rose to \zeroStep\,s. Training took \zeroTrainPct\% of the GPU time
+instead of \bigTrain\%, and generation \zeroGenPct\%. The weight update is the same as with
+skipping, since those answers add exactly zero to the gradient (a CPU test checks this), so the
+extra time buys nothing. Against TRL, which does the same work, turbo-rl was still \zeroSpeedup\
+times faster (\zeroStep\ against \bigTrlStep\,s per step, \zeroTokRate\ against
+\bigTrlTokRate\ answer tokens per GPU-second). That remaining gap is the part we attribute to
+scheduling. This run's zero-variance share was \zeroZeroVarMean\%, close to but not equal to the
+first run's, because sampling differs between runs.
 
 \subsection{A launcher bug in the first TRL run}\label{sec:bug}
 Our first TRL run was invalid. In its reward logs, \badSameGroups\ of the \badGroups\ groups
@@ -119,10 +132,10 @@ identical. The run reported above was made after the fix, and \trlSameGroups\ of
 \trlGroups\ groups are identical. The CPU tests didn't catch the bug because they don't use vLLM.
 
 \section{Limitations}
-The \bigSpeedup$\times$ ratio mixes two effects: the scheduling that keeps engines full, and the
-training work turbo-rl saves by skipping zero-variance groups. This run cannot separate them; a
-TRL-like option to train on every group would. The run is short, uses one seed and
-one model size, and held-out accuracy wasn't compared. NVML utilisation only says that a kernel
+Each of the three settings ran once, for 15 steps, with one seed and one model size, so the
+\zeroSpeedup$\times$ and \bigSpeedup$\times$ ratios have no error bars. The tasks were easy enough
+that most groups carried no signal, which makes skipping look better than it would on harder
+tasks. The runs are short, and held-out accuracy wasn't compared. NVML utilisation only says that a kernel
 was running, not that it did useful work.
 
 \section{Reproducibility}
@@ -131,8 +144,7 @@ NVML samples, configs) are kept outside the repository. \nolinkurl{experiments/f
 number, table and figure in this report, and prints a SHA-256 of its output. \texttt{scripts/compare\_efficiency.py} gives the per-run efficiency table.
 Package versions are recorded in each run's summary (vLLM 0.35.0, TRL 1.20.0, PyTorch 2.14.0).
 
-\newpage
 \bibliographystyle{IEEEtran}
-{\let\footnotesize\small\renewcommand{\IEEEbibitemsep}{11.6pt}\bibliography{refs}
+{\let\footnotesize\small\renewcommand{\IEEEbibitemsep}{4pt}\bibliography{refs}
 }
 \end{document}

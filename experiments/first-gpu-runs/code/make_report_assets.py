@@ -7,8 +7,10 @@ Run from the repo root; --out defaults to experiments/first-gpu-runs/report.
 
 Inputs (none are committed: they are run outputs):
 `<runs>/big-turbo2-s1-15steps` and `<runs>/big-trl2-s1-15steps`, the turbo-rl and TRL runs of
-Qwen3-4B on 2x A100 80 GB for 15 steps, and `<runs>/big-trl2-s1-15steps-invalid`, the first TRL
-run, whose launcher bug made every answer of a group identical.
+Qwen3-4B on 2x A100 80 GB for 15 steps, `<runs>/big-turbo-zero2-s1-15steps`, the same turbo-rl
+run with `train.train_zero_advantage: true` (it also trains on groups with no reward variance),
+and `<runs>/big-trl2-s1-15steps-invalid`, the first TRL run, whose launcher bug made every answer
+of a group identical.
 
 Writes `<out>/numbers.tex` (macros used in the prose), `<out>/tables/runs.tex` and
 `<out>/figures/step_times.pdf`, and prints the SHA-256 of numbers.tex plus the table. Nothing here
@@ -63,6 +65,13 @@ def main(argv=None) -> int:
     cfg = __import__("yaml").safe_load((tdir / "config.yaml").read_text(encoding="utf-8"))
     split = summ["gpu_time_split_pct"]
     t_steps = _jsonl(tdir / "steps.jsonl")
+    zdir = a.runs / "big-turbo-zero2-s1-15steps"
+    sz = summarise(zdir, USD_PER_GPU_HOUR["A100"])
+    z_summ = json.loads((zdir / "summary.json").read_text(encoding="utf-8"))
+    z_cfg = __import__("yaml").safe_load((zdir / "config.yaml").read_text(encoding="utf-8"))
+    if not z_cfg["train"].get("train_zero_advantage"):
+        raise SystemExit(f"{zdir} was not run with train.train_zero_advantage")
+    z_steps = _jsonl(zdir / "steps.jsonl")
     zv = [s["zero_variance_share"] for s in t_steps]
 
     def trl_groups(d: Path) -> tuple[int, int, list[float]]:
@@ -103,6 +112,18 @@ def main(argv=None) -> int:
         macro("bigTrlLen", f"{sr['answer_len_mean']:.0f}"),
         macro("bigTurboUsd", f"{st['usd_per_step']:.3f}"),
         macro("bigTrlUsd", f"{sr['usd_per_step']:.3f}"),
+        macro("zeroStep", f"{sz['step_s_mean']:.1f}"),
+        macro("zeroTokRate", f"{sz['answer_tokens_per_gpu_s']:.0f}"),
+        macro("zeroLen", f"{sz['answer_len_mean']:.0f}"),
+        macro("zeroUsd", f"{sz['usd_per_step']:.3f}"),
+        macro("zeroTrainPct", f"{z_summ['gpu_time_split_pct']['train']:.1f}"),
+        macro("zeroGenPct", f"{z_summ['gpu_time_split_pct']['generate']:.1f}"),
+        macro("zeroZeroVarMean",
+              f"{100 * statistics.mean(s['zero_variance_share'] for s in z_steps):.0f}"),
+        macro("zeroSpeedup", f"{sr['step_s_mean'] / sz['step_s_mean']:.2f}"),
+        macro("skipFwd", f"{statistics.mean(s['forwarded_rollouts'] for s in t_steps):.1f}"),
+        macro("zeroFwd", f"{statistics.mean(s['forwarded_rollouts'] for s in z_steps):.1f}"),
+        macro("zeroTrain", json.loads((zdir / "times.json").read_text())["train_s"]),
         macro("bigTurboTrain", json.loads((tdir / "times.json").read_text())["train_s"]),
         macro("bigTrlTrain", json.loads((rdir / "times.json").read_text())["train_s"]),
     ]
@@ -116,7 +137,8 @@ def main(argv=None) -> int:
             f"{x['answer_tokens_per_gpu_s']:.0f}",
             f"{x['util_mean_pct']:.0f}",
         )
-        for name, x in (("turbo-rl carry-over", st), ("TRL", sr))
+        for name, x in (("turbo-rl, skips groups", st), ("turbo-rl, all groups", sz),
+                        ("TRL", sr))
     ]
     tab = [
         "\\begin{tabular}{@{}lrrrr@{}}",
@@ -155,7 +177,8 @@ def main(argv=None) -> int:
     )
     fig, ax = plt.subplots(figsize=(3.4, 1.8))
     big = [
-        ("turbo-rl carry-over", [s["step_time_s"] for s in t_steps], COLOURS[1], "-"),
+        ("turbo-rl, skips groups", [s["step_time_s"] for s in t_steps], COLOURS[1], "-"),
+        ("turbo-rl, all groups", [s["step_time_s"] for s in z_steps], COLOURS[2], "-."),
         (
             "TRL",
             [s["step_time_s"] for s in _jsonl(rdir / "train" / "step_times.jsonl")],
