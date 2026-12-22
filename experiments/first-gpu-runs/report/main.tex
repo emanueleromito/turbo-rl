@@ -98,9 +98,9 @@ had similar lengths (\bigTurboLen\ against \bigTrlLen\ tokens), and turbo-rl pro
 that is \$\bigTurboUsd\ and \$\bigTrlUsd\ per step. Both kept the GPUs busy by NVML, at
 \bigTurboUtil\% and \bigTrlUtil\%.
 
-For turbo-rl averaged over steps and GPUs, the GPUs spent \bigGen\% of
+For turbo-rl, averaged over steps and GPUs, the GPUs spent \bigGen\% of
 the time generating, \bigTrain\% training, \bigSync\% syncing weights and \bigIdle\% idle. The
-engines were \bigSlotFill\ full on average and mean NVML utilisation was \bigTurboUtil\%. The
+engines were \bigSlotFill\ full on average. The
 start-up agreement gap in BF16 was \bigAgree, well under the threshold.
 
 The tasks were too easy for this model. On average \bigZeroVarMean\% of the groups in a step had
@@ -111,7 +111,7 @@ but it still runs the backward pass on those groups.
 
 \subsection{A launcher bug in the first TRL run}\label{sec:bug}
 Our first TRL run was invalid. In its reward logs, \badSameGroups\ of the \badGroups\ groups
-held eight identical answers, and TRL logged a zero-std share of at least \badZeroStdMin\ on every
+held eight identical answers, and TRL logged a zero-std share of \badZeroStdMin\ on every
 step. Our launcher passed a fixed sampling seed in TRL's generation arguments, and since TRL sends
 each copy of a prompt to vLLM as a separate request, every copy got the same seed. The launcher no
 longer sets the seed, and its reward function now stops the run when every group in a batch is
