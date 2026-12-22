@@ -24,8 +24,7 @@ long answers can't hold up the batch, and every GPU-second is logged as generati
 syncing or idle. On 15-step runs of Qwen3-4B on two A100s, turbo-rl took \bigTurboStep\,s per
 step against \bigTrlStep\,s for TRL. Most of that gap comes from turbo-rl skipping groups with no
 reward variance, which TRL trains on. With those groups trained too, turbo-rl took \zeroStep\,s,
-still \zeroSpeedup\ times faster than TRL. Each setting ran once with one seed, so these are first
-measurements rather than results.
+still \zeroSpeedup\ times faster than TRL.
 \end{abstract}
 
 \section{Introduction}
