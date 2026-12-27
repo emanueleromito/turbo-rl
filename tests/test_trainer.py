@@ -205,3 +205,131 @@ def test_train_zero_advantage_changes_work_not_weights(tokenizer, lora, monkeypa
     assert a["trained_tokens"] == b["trained_tokens"]
     assert b["loss"] == pytest.approx(a["loss"], abs=1e-6)
     _assert_same(_weights(skip), _weights(keep), 1e-6)
+
+
+# -- loss options --------------------------------------------------------------------------
+
+def _loss_trainer(tokenizer, mode="strict", **loss):
+    cfg = Config.model_validate({
+        "mode": mode, "loss": loss,
+        "train": {"learning_rate": 1e-3, "micro_batch": 2, "max_grad_norm": 1e9}})
+    return Trainer(cfg, tokenizer, make_model(tokenizer))
+
+
+def _step_grads(trainer, rollouts, adv, weights=None):
+    """Gradients the optimizer sees, and the step's output."""
+    seen, step = {}, trainer.opt.step
+
+    def spy(*a, **kw):
+        seen.update({id(p): p.grad.clone() for p in trainer.params})
+        return step(*a, **kw)
+
+    trainer.opt.step = spy
+    out = trainer.step(rollouts, adv, weights)
+    trainer.opt.step = step
+    return [seen[id(p)] for p in trainer.params], out
+
+
+def _reference_grads(tokenizer, rollouts, adv, row_loss):
+    """Gradients of sum_i row_loss(logps_i, adv_i, mask_i) on a fresh copy of the model."""
+    from turbo_rl.trainer.ddp import collate, completion_logps
+
+    t = _loss_trainer(tokenizer)
+    loss = 0
+    for r, a in zip(rollouts, adv):
+        p_ids, p_mask, c_ids, c_mask = collate(tokenizer, [r], "cpu")
+        lp = completion_logps(t.lm, p_ids, p_mask, c_ids, c_mask)
+        loss = loss + row_loss(lp, torch.tensor([a]), c_mask.float())
+    loss.backward()
+    return [p.grad for p in t.params]
+
+
+def _old_grpo(logps, advantages, mask, n_tokens, eps=0.2):
+    a = advantages.unsqueeze(1)
+    ratio = torch.exp(logps - logps.detach())
+    clipped = torch.min(ratio * a, torch.clamp(ratio, 1 - eps, 1 + eps) * a)
+    return -(clipped * mask).sum() / max(n_tokens, 1)
+
+
+def test_default_loss_is_the_old_token_mean(tokenizer, monkeypatch):
+    monkeypatch.setattr(torch, "autocast", lambda *a, **kw: contextlib.nullcontext())
+    rollouts, adv = _batch()
+    live = [(r, a) for r, a in zip(rollouts, adv) if r.in_loss]
+    n = sum(len(r.token_ids) for r, _ in live)
+    want = _reference_grads(tokenizer, [r for r, _ in live], [a for _, a in live],
+                            lambda lp, a, m: _old_grpo(lp, a, m, n))
+    got, out = _step_grads(_loss_trainer(tokenizer), rollouts, adv)
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol=0, atol=1e-6)
+    assert "is_weight_mean" not in out and "stale_masked_tokens" not in out
+    assert out["mismatch_kl/0"] > 0 and out["mismatch_kl/1"] is None
+
+
+def test_sequence_aggregation_in_the_trainer(tokenizer, monkeypatch):
+    """Mean over the in-loss answers of each answer's token mean (zero advantage ones count)."""
+    from turbo_rl.trainer.loss import row_weights
+
+    monkeypatch.setattr(torch, "autocast", lambda *a, **kw: contextlib.nullcontext())
+    rollouts, adv = _batch()
+    live = [(r, a) for r, a in zip(rollouts, adv) if r.in_loss]
+    want = _reference_grads(tokenizer, [r for r, _ in live], [a for _, a in live],
+                            lambda lp, a, m: _old_grpo(lp, a, m, m.sum()) / len(live))
+    t = _loss_trainer(tokenizer, aggregation="sequence")
+    got, _ = _step_grads(t, rollouts, adv, row_weights(rollouts, t.cfg))
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol=0, atol=1e-6)
+
+
+def test_correction_with_agreeing_logprobs_is_the_plain_step(tokenizer, monkeypatch):
+    monkeypatch.setattr(torch, "autocast", lambda *a, **kw: contextlib.nullcontext())
+    rollouts, adv = _batch()
+    plain = _loss_trainer(tokenizer)
+    corrected = _loss_trainer(tokenizer, mismatch="correct")
+    for r, lp in zip(rollouts, plain.logps(rollouts)):
+        r.logprobs = lp
+    a, out_a = _step_grads(plain, rollouts, adv)
+    b, out_b = _step_grads(corrected, rollouts, adv)
+    for x, y in zip(a, b):
+        torch.testing.assert_close(x, y, rtol=0, atol=1e-6)
+    assert out_b["is_weight_mean"] == pytest.approx(1.0, abs=1e-5)
+    assert out_b["is_masked_share"] == 0.0
+    assert out_b["mismatch_kl/0"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_correction_masks_far_answers(tokenizer):
+    """Engine log-probs 5 nats below the trainer's on every token: every answer's weight is
+    above the cap of 3, so sequence masking leaves no gradient and no weight moves."""
+    rollouts, adv = _batch()
+    t = _loss_trainer(tokenizer, mismatch="correct")
+    for r, lp in zip(rollouts, t.logps(rollouts)):
+        r.logprobs = [x - 5.0 for x in lp]
+    before = _weights(t)
+    got, out = _step_grads(t, rollouts, adv)
+    assert all(torch.equal(g, torch.zeros_like(g)) for g in got)
+    assert out["is_masked_share"] == 1.0 and out["is_weight_mean"] == 0.0
+    _assert_same(before, _weights(t), 0)
+
+
+@pytest.mark.parametrize("max_staleness", [None, 1])
+def test_staleness_bins_and_mask(tokenizer, max_staleness):
+    from turbo_rl.trainer.loss import mismatch_k3
+
+    rollouts, adv = _batch()
+    t = _loss_trainer(tokenizer, mode="carryover", max_staleness=max_staleness)
+    t.version = 3
+    for r, v in zip(rollouts, [3, 2, 3, 1, 3, 0]):  # lags 0 1 0 2 (out of loss) 3
+        r.version = v
+    fresh = t.logps(rollouts[:1])[0]
+    kl0 = float(mismatch_k3(torch.tensor(fresh), torch.tensor(rollouts[0].logprobs)).mean())
+    out = t.step(rollouts, adv)
+    assert out["mismatch_kl/0"] == pytest.approx(kl0, rel=1e-4)  # row 2 has zero advantage
+    assert out["mismatch_kl/1"] is not None
+    assert out["mismatch_kl/4-7"] is None and out["mismatch_kl/8+"] is None
+    in_loss = sum(len(r.token_ids) for r in rollouts if r.in_loss)
+    if max_staleness is None:
+        assert out["mismatch_kl/2-3"] is not None and out["trained_tokens"] == in_loss
+        assert "stale_masked_tokens" not in out
+    else:  # lags 2 and 3 leave the loss
+        stale = len(rollouts[3].token_ids) + len(rollouts[5].token_ids)
+        assert out["mismatch_kl/2-3"] is None and out["stale_masked_tokens"] == stale
+        assert out["trained_tokens"] == in_loss - stale and out["forwarded_rollouts"] == 2

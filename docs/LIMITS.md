@@ -26,8 +26,9 @@ and says whether draining is worth it.
 The engine and the trainer can disagree on log-probabilities. The agreement check stops the run
 when the gap is above `check.agreement_max_gap` (0.02 nats), and bf16 on Qwen3-0.6B has been seen
 to exceed it. The trainer already computes log-probs in float32; what is left is bf16 rounding in
-the two forward passes, which code can't remove. Use fp16 (`model.dtype`), or raise the threshold
-knowingly.
+the two forward passes, which code can't remove. Use fp16 (`model.dtype`), raise the threshold
+knowingly, or set `loss.mismatch: correct` to weight the loss instead. The correction is tested
+on CPU only; its effect on a real vLLM run has not been measured.
 
 With QLoRA (`model.quantize: nf4`) the engine serves the same 4-bit base by default, through vLLM's
 bitsandbytes loader, so the gap still measures only the two forward passes. Whether vLLM's 4-bit

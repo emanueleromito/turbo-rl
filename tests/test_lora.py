@@ -98,10 +98,10 @@ def test_older_rollouts_get_the_decoupled_loss(tokenizer, monkeypatch):
     calls = []
     real = ddp.decoupled_loss
 
-    def spy(lp, prox, behav, adv, mask, n, eps, cap):
+    def spy(lp, prox, behav, adv, mask, n, eps, cap, **kw):
         calls.append((behav, adv, eps, cap))
         torch.testing.assert_close(lp.detach(), prox)
-        return real(lp, prox, behav, adv, mask, n, eps, cap)
+        return real(lp, prox, behav, adv, mask, n, eps, cap, **kw)
 
     monkeypatch.setattr(ddp, "decoupled_loss", spy)
     trainer.step(rs, ADV)

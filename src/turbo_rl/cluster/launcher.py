@@ -290,11 +290,15 @@ class ClusterTrainer:
     def _assign(self, rollouts) -> list[int]:
         return assign_ranks([getattr(r, "rank", None) for r in rollouts], self.world)
 
-    def accumulate(self, rollouts, advantages) -> None:
-        bodies = [([], []) for _ in range(self.world)]
-        for r, a, k in zip(rollouts, advantages, self._assign(rollouts)):
+    def accumulate(self, rollouts, advantages, weights=None) -> None:
+        bodies = [([], [], []) for _ in range(self.world)]
+        ws = [None] * len(rollouts) if weights is None else weights
+        for r, a, w, k in zip(rollouts, advantages, ws, self._assign(rollouts)):
             bodies[k][0].append(r)
             bodies[k][1].append(a)
+            bodies[k][2].append(w)
+        if weights is None:
+            bodies = [b[:2] for b in bodies]
         self.hub.call_all("accumulate", bodies)
 
     def finish_step(self) -> dict:
@@ -302,8 +306,8 @@ class ClusterTrainer:
         self.version = out[0][1]
         return out[0][0]
 
-    def step(self, rollouts, advantages) -> dict:
-        self.accumulate(rollouts, advantages)
+    def step(self, rollouts, advantages, weights=None) -> dict:
+        self.accumulate(rollouts, advantages, weights)
         return self.finish_step()
 
     def logps(self, rollouts) -> list[list[float]]:

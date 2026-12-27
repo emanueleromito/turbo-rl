@@ -154,9 +154,12 @@ async def agreement_check(cfg, engine, trainer, problems) -> float:
         raise RuntimeError("agreement check failed: the engine returned no tokens")
     gap = sum(gaps) / len(gaps)
     if not gap <= cfg.check.agreement_max_gap:  # also stops on NaN
-        raise RuntimeError(
-            f"agreement check failed: mean |engine - trainer| log-prob {gap:.4f} nats > "
-            f"{cfg.check.agreement_max_gap} over {len(gaps)} tokens of {len(done)} answers")
+        msg = (f"agreement check failed: mean |engine - trainer| log-prob {gap:.4f} nats > "
+               f"{cfg.check.agreement_max_gap} over {len(gaps)} tokens of {len(done)} answers")
+        if cfg.loss.mismatch == "stop" or math.isnan(gap):
+            raise RuntimeError(msg)
+        # loss.mismatch: correct weights the loss by pi_trainer / pi_engine; warn only reports
+        warnings.warn(f"{msg}; going on with loss.mismatch={cfg.loss.mismatch}")
     return gap
 
 

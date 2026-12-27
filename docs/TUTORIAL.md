@@ -46,7 +46,25 @@ The command uses every GPU it can see. The run writes everything into `runs/<run
 Before the first update the run checks that the engine and the trainer agree on the
 log-probabilities of a few sampled answers. If they don't, it stops with an error that gives the
 gap. In that case try `model.dtype: fp16` first. Raising `check.agreement_max_gap` also works,
-but then you are training with a known mismatch, so do it on purpose.
+but then you are training with a known mismatch, so do it on purpose. `loss.mismatch: correct`
+goes on instead and corrects the loss with importance weights; `warn` only goes on.
+
+The `loss:` section holds the loss variants (see `docs/ARCHITECTURE.md`). The defaults are the
+plain GRPO loss. Some recipes:
+
+    loss:                      # Dr.GRPO
+      scale_rewards: none
+      aggregation: fixed
+
+    loss:                      # DAPO: Clip-Higher and overlong shaping
+      clip_high: 0.28
+      overlong_buffer: 256     # must be below rollout.max_new_tokens
+
+    loss:                      # IcePop
+      mismatch: correct
+      correction: {level: token, mode: mask, floor: 0.5, cap: 5.0}
+
+Whether any of them helps on your tasks has to be measured.
 
 ## Reading the results
 
