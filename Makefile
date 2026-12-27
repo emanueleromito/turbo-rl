@@ -8,7 +8,7 @@ test:
 	.venv/Scripts/python.exe -m pytest tests -q
 
 lint:
-	.venv/Scripts/python.exe -m ruff check src tests
+	.venv/Scripts/python.exe -m ruff check src tests scripts
 
 report:
 	python experiments/first-gpu-runs/code/make_report_assets.py

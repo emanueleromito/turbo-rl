@@ -120,3 +120,13 @@ def test_loss_defaults_and_recipes():
 def test_bad_loss_settings(loss):
     with pytest.raises(ValidationError):
         Config.model_validate({"loss": loss})
+
+
+@pytest.mark.parametrize("override", [
+    {"rollout": {"temperature": 0}},
+    {"eval": {"every_steps": 0}},
+    {"cluster": {"checkpoint_every_steps": 0}},
+])
+def test_zero_intervals_and_temperature_are_refused(override):
+    with pytest.raises(ValueError):
+        Config.model_validate(override)

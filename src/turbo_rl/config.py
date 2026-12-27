@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class _Model(BaseModel):
@@ -52,7 +52,7 @@ class RolloutConfig(_Model):
     group_size: int = 8
     prompts_per_step: int = 32
     max_new_tokens: int = 1024
-    temperature: float = 1.0
+    temperature: float = Field(1.0, gt=0)  # > 0: log-probs divide by it
     over_request: float | None = None  # resolved by Config: 1.25 strict, 1.5 carryover
     long_queue: bool = True
     straggler_stop: bool = False
@@ -199,7 +199,7 @@ class RewardsConfig(_Model):
 
 
 class EvalConfig(_Model):
-    every_steps: int = 50
+    every_steps: int = Field(50, gt=0)
     seeds_per_task: int = 100
     benchmarks: list[str] = []  # JSONL files (tasks/jsonl.py format)
     max_new_tokens: int | None = None  # None = rollout.max_new_tokens
@@ -231,7 +231,7 @@ class ClusterConfig(_Model):
     hosts_file: str | None = None
     workers: int | None = None  # external only: how many workers to wait for
     controller_port: int = 5555
-    checkpoint_every_steps: int = 50
+    checkpoint_every_steps: int = Field(50, gt=0)
     keep_checkpoints: int = 1  # newest files kept; 2 or more lets a resume skip a damaged one
     async_checkpoint: bool = False  # copy the state to the CPU, write it in a thread
     # relaunch the workers and resume from the last checkpoint when one is lost, this many times
