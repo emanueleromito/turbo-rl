@@ -89,16 +89,47 @@ def add_lora(model, cfg, adapter_name: str = "default"):
         return get_peft_model(model, lora, adapter_name=adapter_name)
 
 
+def quantization_config(cfg):
+    """bitsandbytes settings of the 4-bit base, or None. NF4 with double quantization, computed
+    in the run dtype: what vLLM's in-flight bitsandbytes loader is believed to use (not checked
+    against its source; `tests/test_gpu.py` measures the gap)."""
+    if cfg.model.quantize == "none":
+        return None
+    from transformers import BitsAndBytesConfig
+
+    return BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type=cfg.model.quantize,
+                              bnb_4bit_use_double_quant=True,
+                              bnb_4bit_compute_dtype=DTYPES[cfg.model.dtype])
+
+
+def load_model(cfg, device: str):
+    """The trainer's model: float32 weights on `device`; with `model.quantize` the linear
+    layers in 4-bit (bitsandbytes places them itself, on the current CUDA device) and the rest
+    (embeddings, norms, LM head) in float32."""
+    from transformers import AutoModelForCausalLM
+
+    quant = quantization_config(cfg)
+    kwargs = dict(revision=cfg.model.revision, dtype=torch.float32)
+    if quant is None:
+        return AutoModelForCausalLM.from_pretrained(cfg.model.name, **kwargs).to(device)
+    if device != "cuda":
+        raise RuntimeError("model.quantize needs a CUDA GPU (bitsandbytes)")
+    return AutoModelForCausalLM.from_pretrained(
+        cfg.model.name, quantization_config=quant,
+        device_map={"": torch.cuda.current_device()}, **kwargs)
+
+
 class Trainer:
     def __init__(self, cfg, tokenizer, model=None) -> None:
-        from transformers import AutoModelForCausalLM, get_constant_schedule_with_warmup
+        from transformers import get_constant_schedule_with_warmup
 
         self.cfg, self.tokenizer = cfg, tokenizer
-        if model is None:
-            model = AutoModelForCausalLM.from_pretrained(
-                cfg.model.name, revision=cfg.model.revision, dtype=torch.float32)
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.lm = model.to(self.device, torch.float32)  # under LoRA it holds the adapter layers
+        if model is None:
+            model = load_model(cfg, self.device)
+        if not getattr(model, "is_loaded_in_4bit", False):  # bitsandbytes refuses .to()
+            model = model.to(self.device, torch.float32)
+        self.lm = model  # under LoRA it holds the adapter layers
         self.peft = add_lora(self.lm, cfg) if cfg.model.lora.enabled else None
         self.model = self.peft or self.lm
         if cfg.model.gradient_checkpointing:

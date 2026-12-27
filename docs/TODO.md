@@ -52,8 +52,14 @@ Ordered by how much they would help someone with a small GPU budget. Ticked line
 - [ ] On-policy distillation and SFT distillation (prime-rl), and DPO.
 - [ ] Ray, Kubernetes and SkyPilot launchers (verl, OpenRLHF, AReaL, NeMo-RL).
       `cluster.launcher: external` is a start: the workers can be started by any of them.
-- [ ] QLoRA, and several LoRA adapters trained at once (OpenRLHF, TRL, SkyRL).
-- [ ] A fairer TRL baseline: `AsyncGRPOTrainer` with `vllm_enable_sleep_mode`.
+- [x] QLoRA (`model.quantize: nf4`): a 4-bit bitsandbytes base with a LoRA adapter. Tested on
+      CPU with fakes; the engine/trainer gap is measured only by `tests/test_gpu.py`, not yet run.
+- [ ] Several LoRA adapters trained at once (OpenRLHF, TRL, SkyRL). Not built: there is no small
+      use for it here. One adapter per language would need an optimizer per adapter, routing
+      each request to its adapter and grouping DDP by adapter, and the languages would no longer
+      share what they learn. Serving two versions of one adapter, which carry-over needs, is built.
+- [x] Fairer TRL baselines: `scripts/train_trl.py --baseline sleep|dapo|async`, Modal arms
+      `big-trl-sleep`, `big-trl-dapo`, `big-trl-async`. Written, not yet run.
 
 ## Design: multi-turn verifiers envs
 

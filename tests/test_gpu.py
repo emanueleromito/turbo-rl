@@ -1,5 +1,5 @@
-"""GPU tests on one GPU with the vLLM backend: five steps of the pilot model, and the cost of
-serving two LoRA adapters together.
+"""GPU tests on one GPU with the vLLM backend: five steps of the pilot model, the cost of
+serving two LoRA adapters together, and QLoRA's engine-trainer gap.
 
 `turbo-rl train` stops with an error when the start-up agreement check fails
 (docs/ARCHITECTURE.md), so a zero exit code means it passed; its gap (`agreement_check_gap` in
@@ -123,3 +123,43 @@ def test_five_steps_vllm_agreement(tmp_path, variant, capsys):
     with capsys.disabled():
         print(f"\n{variant}:", json.dumps({k: summary.get(k) for k in (
             "tokens_per_s", "tokens_per_s_per_gpu", "model_tflops_per_s_per_gpu", "mfu")}))
+
+
+@pytest.mark.parametrize("engine_quantized", [True, False])
+def test_qlora_agreement(tmp_path, engine_quantized, capsys):
+    """QLoRA: the trainer's base in NF4 under the LoRA adapter, three steps. With the engine on
+    the same 4-bit base the gap must stay under the pilot's limit. With the engine on the bf16
+    base the limit is lifted and the gap is only printed: it adds the quantization error."""
+    pytest.importorskip("bitsandbytes")
+    cfg = yaml.safe_load((ROOT / "configs" / "pilot_sync.yaml").read_text(encoding="utf-8"))
+    max_gap = cfg["check"]["agreement_max_gap"]
+    model = cfg.setdefault("model", {})
+    model.update(quantize="nf4", engine_quantized=engine_quantized)
+    model.setdefault("lora", {}).update(enabled=True, rank=32, alpha=64)
+    if not engine_quantized:
+        cfg["check"]["agreement_max_gap"] = 10.0
+    cfg.setdefault("run", {}).update(name="gpu-test", steps=3, output_dir=str(tmp_path))
+    cfg.setdefault("rollout", {})["backend"] = "vllm"
+    if os.environ.get("TURBO_RL_TEST_MODEL"):
+        model.update(name=os.environ["TURBO_RL_TEST_MODEL"], revision=None)
+    cfg["eval"] = {"every_steps": 1000, "seeds_per_task": 1, "benchmarks": [],
+                   "max_new_tokens": 1024, "languages": ["en"]}
+    path = tmp_path / "gpu_test.yaml"
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    from typer.testing import CliRunner
+
+    from turbo_rl.cli import app
+
+    result = CliRunner().invoke(app, ["train", str(path)])
+    assert result.exit_code == 0, result.output
+    summary = json.loads((tmp_path / "gpu-test" / "summary.json").read_text(encoding="utf-8"))
+    lines = (tmp_path / "gpu-test" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
+    gaps = [json.loads(line)["agreement_gap"] for line in lines if line.strip()]
+    if engine_quantized:
+        assert summary["agreement_check_gap"] <= max_gap
+        assert all(isinstance(g, float) and g <= max_gap for g in gaps), gaps
+    with capsys.disabled():
+        print(f"\nqlora engine_quantized={engine_quantized}:", json.dumps({
+            "agreement_check_gap": summary["agreement_check_gap"], "step_gaps": gaps,
+            "limit": max_gap, "tokens_per_s": summary.get("tokens_per_s")}))

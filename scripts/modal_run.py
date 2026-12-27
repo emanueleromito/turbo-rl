@@ -16,6 +16,10 @@ This costs money. Nothing here runs unless you call `modal run`.
     modal run --detach scripts/modal_run.py --arm big-turbo-zero     # also trains zero-adv. groups
     modal run --detach scripts/modal_run.py --arm big-trl            # the same setting in TRL
     modal run --detach scripts/modal_run.py --arm big-trl --gpus 2   # goes to big-trl2-s1-15steps
+    modal run --detach scripts/modal_run.py --arm big-trl-sleep      # TRL with vLLM sleep mode
+    modal run --detach scripts/modal_run.py --arm big-trl-dapo       # TRL, zero-adv. rows skipped
+    modal run --detach scripts/modal_run.py --arm big-trl-async --gpus 2  # AsyncGRPOTrainer:
+                                                     # vLLM server on GPU 0, trainer on GPU 1
     modal run --detach scripts/modal_run.py --arm gpu-test           # tests/test_gpu.py
     modal run --detach scripts/modal_run.py --arm two-machines       # 2 machines x 8 H100
     modal volume get turbo-rl-runs /runs/armA-s1 _local/modal_runs
@@ -62,6 +66,7 @@ TASKGEN = _find_taskgen(ROOT) if _local else Path(REMOTE_TASKGEN)
 VLLM_VERSION = "0.35.0"
 TRL_VERSION = "1.20.0"
 FASTTEXT = "fasttext-wheel==0.9.2"
+BITSANDBYTES = "bitsandbytes==0.51.0"  # QLoRA (model.quantize); not in the pilot's image
 GPU = "L4"
 BASE = ("Qwen/Qwen3-0.6B-Base", "da87bfb608c14b7cf20ba1ce41287e8de496c0cd")
 LID_URL = "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin"
@@ -80,7 +85,10 @@ FULL_STEPS = 200
 BIG_GPU = "A100-80GB"
 BIG_CONFIG = "configs/big_carryover.yaml"
 BIG = ("Qwen/Qwen3-4B", "1cfa9a7208912126459214e8b04321603b3df60c")
-BIG_ARMS = ("big-turbo", "big-turbo-zero", "big-trl")
+# TRL arms: scripts/train_trl.py --baseline <value>
+TRL_BASELINES = {"big-trl": "colocate", "big-trl-sleep": "sleep", "big-trl-dapo": "dapo",
+                 "big-trl-async": "async"}
+BIG_ARMS = ("big-turbo", "big-turbo-zero", *TRL_BASELINES)
 BIG_STEPS = 15
 BIG_MAX_GPUS = 2
 # Two machines that reach each other (Modal's multi-node clusters, which may need access):
@@ -102,7 +110,7 @@ PILOT_EVALS = {
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .pip_install(f"vllm=={VLLM_VERSION}", f"trl=={TRL_VERSION}", FASTTEXT)
+    .pip_install(f"vllm=={VLLM_VERSION}", f"trl=={TRL_VERSION}", FASTTEXT, BITSANDBYTES)
     .add_local_dir(TASKGEN, REMOTE_TASKGEN, copy=True, ignore=IGNORE)
     .run_commands(f"pip install -e {REMOTE_TASKGEN}")
     .add_local_dir(ROOT, REMOTE, copy=True, ignore=IGNORE)
@@ -259,15 +267,29 @@ def run_big(arm: str, seed: int, steps: int, gpus: int = 1) -> str:
     cfg = Path("/tmp") / f"{name}.yaml"
     train = {"train_zero_advantage": True} if arm == "big-turbo-zero" else {}
     _big_config(Path(REMOTE) / BIG_CONFIG, cfg, name, seed, steps, base, train)
-    if arm == "big-trl":
+    server = None
+    if arm in TRL_BASELINES:
+        baseline = TRL_BASELINES[arm]
+        trl = [f"{REMOTE}/scripts/train_trl.py", str(cfg), "--model", base,
+               "--out", str(out / "train"), "--taskgen", REMOTE_TASKGEN, "--baseline", baseline]
+        if baseline == "async":  # the server on GPU 0, the one trainer process on GPU 1
+            server = subprocess.Popen(["python", *trl, "--serve"], cwd=REMOTE,
+                                      env={**env, "CUDA_VISIBLE_DEVICES": "0"})
+            env = {**env, "CUDA_VISIBLE_DEVICES": "1"}  # the profiler's NVML still sees both
+            launch = ["python"]
+        else:
+            launch = ["torchrun", "--nproc_per_node", str(gpus)] if gpus > 1 else ["python"]
         cmd = ["turbo-rl", "profile", "--name", name, "--output-dir", "/vol/runs", "--",
-               *(["torchrun", "--nproc_per_node", str(gpus)] if gpus > 1 else ["python"]),
-               f"{REMOTE}/scripts/train_trl.py", str(cfg), "--model", base,
-               "--out", str(out / "train"), "--taskgen", REMOTE_TASKGEN]
+               *launch, *trl]
     else:  # turbo-rl puts one engine and one trainer rank on every GPU it sees
         cmd = ["turbo-rl", "train", str(cfg)]
     t0 = time.time()
-    rc = _sh(cmd, env, cwd=REMOTE)
+    try:  # the async trainer waits for the server itself (vllm_server_timeout)
+        rc = _sh(cmd, env, cwd=REMOTE)
+    finally:
+        if server is not None:
+            server.terminate()
+            server.wait(60)
     times = {"train_s": round(time.time() - t0), "exit": rc, "gpus": gpus}
     (out / "times.json").write_text(json.dumps(times) + "\n")
     volume.commit()
@@ -357,6 +379,9 @@ def main(arm: str, seed: int = 1, gpus: int = 1, steps: int = FULL_STEPS,
         if not 1 <= gpus <= BIG_MAX_GPUS or dtype != "bf16" or steps < 1:
             raise SystemExit(f"the big arms run on 1 to {BIG_MAX_GPUS} GPUs, in bf16, "
                              "for at least 1 step")
+        if arm == "big-trl-async" and gpus != 2:
+            raise SystemExit("big-trl-async needs --gpus 2: one for the vLLM server, one for "
+                             "the trainer")
         fn = run_big.with_options(gpu=BIG_GPU if gpus == 1 else f"{BIG_GPU}:{gpus}")
         print(fn.remote(arm, seed, min(steps, BIG_STEPS), gpus))
         return

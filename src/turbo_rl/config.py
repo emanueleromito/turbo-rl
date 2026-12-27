@@ -33,6 +33,18 @@ class ModelConfig(_Model):
     max_model_len: int | None = None  # engine context length; None = model default
     gradient_checkpointing: bool = False
     thinking: bool = False  # chat template's thinking mode, where it has one
+    # QLoRA: the trainer's base in 4-bit NF4 (bitsandbytes, CUDA only) under the LoRA adapter
+    quantize: Literal["none", "nf4"] = "none"
+    # with quantize: the engine serves the same 4-bit base (vLLM bitsandbytes), so the agreement
+    # check still compares like with like; false serves the bf16/fp16 base, which adds the
+    # quantization error to every engine-trainer gap
+    engine_quantized: bool = True
+
+    @model_validator(mode="after")
+    def _qlora(self) -> ModelConfig:
+        if self.quantize != "none" and not self.lora.enabled:
+            raise ValueError("model.quantize needs model.lora.enabled: a 4-bit base is frozen")
+        return self
 
 
 class RolloutConfig(_Model):
@@ -217,6 +229,9 @@ class Config(_Model):
                 raise ValueError(f"tasks.source verifiers: remove the reward guards {tagged} "
                                  "(the env's rubric scores the whole reply), e.g. "
                                  "rewards.guards: [drop_truncated]")
+        if self.model.quantize != "none" and self.rollout.backend == "hf":
+            raise ValueError("model.quantize needs rollout.backend: vllm (the hf engine has no "
+                             "4-bit path)")
         return self
 
 
