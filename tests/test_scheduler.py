@@ -149,14 +149,14 @@ def _cfg(mode="strict", need=4, **over):
     return Config.model_validate({"mode": mode, "rollout": {**rollout, **over}, "train": train})
 
 
-def _run(cfg, engine, trainer, steps, cost=None, state=None, problems=None):
+def _run(cfg, engine, trainer, steps, cost=None, state=None, problems=None, score=_score):
     """Results of `steps` steps, the scheduler, and the saved state."""
     loop = VirtualLoop()
     loop.cost = cost or {}
 
     async def main():
         cls = CarryoverScheduler if cfg.mode == "carryover" else StrictScheduler
-        sched = cls(cfg, engine, trainer, problems or _problems(), _score)
+        sched = cls(cfg, engine, trainer, problems or _problems(), score)
         out = []
         for step in range(1, steps + 1):
             rec = EventRecorder(clock=loop.time)
@@ -274,6 +274,90 @@ def test_saved_queue_continues():
 def test_request_seed():
     assert request_seed(1, 2, 3) == request_seed(1, 2, 3) != request_seed(1, 2, 4)
     assert 0 <= request_seed(1, 2, 3) < 2**63
+
+
+# -- refill ----------------------------------------------------------------------------------
+
+def _zero_every_third(group):
+    """Every third prompt: all answers get the same reward, so the group has no signal."""
+    _score(group)
+    if group[0].problem.seed % 3 == 0:
+        for r in group:
+            r.reward = 0.0
+
+
+def _accounted(out, state, extra=()):
+    """Seeds trained, dropped and queued: each prompt exactly once, none lost."""
+    seen = [s for r in out for s in _seeds(r)] + [g[0].problem.seed for g in extra]
+    seen += [g[0].problem.seed for r in out for g in r.zero_groups]
+    seen += [p["seed"] for p in state["queue"]]
+    return len(seen) == len(set(seen)) and sorted(seen) == list(range(len(seen)))
+
+
+def test_refill_off_by_default_changes_nothing():
+    assert Config().rollout.refill is False
+    assert Config().rollout.refill_max_groups == 64
+    engine = FakeEngine(lambda p: 1 + p.seed % 3, 16)
+    out, _, _ = _run(_cfg(), engine, FakeTrainer(), 3, score=_zero_every_third)
+    assert [_seeds(r) for r in out] == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+    assert all(r.zero_groups == [] and r.refill_groups == 0 for r in out)
+    assert out[0].stats()["dropped_zero_groups"] == 0 and out[0].stats()["refill_groups"] == 0
+
+
+def test_strict_refill_fills_the_step_with_signal():
+    engine = FakeEngine(lambda p: 1, 16)
+    out, _, state = _run(_cfg(refill=True), engine, FakeTrainer(), 3, score=_zero_every_third)
+    assert [_seeds(r) for r in out] == [[1, 2, 4, 5], [7, 8, 10, 11], [13, 14, 16, 17]]
+    assert [[g[0].problem.seed for g in r.zero_groups] for r in out] == [
+        [0, 3], [6, 9], [12, 15]]
+    assert [r.refill_groups for r in out] == [2, 2, 2]
+    assert [r.time for r in out] == [2, 4, 6]  # each refill round waits for a scored group
+    assert _accounted(out, state)
+
+
+def test_refill_cap_trains_on_zero_groups_past_it():
+    def no_signal(group):
+        for r in group:
+            r.reward = 0.0
+
+    engine = FakeEngine(lambda p: 1, 16)
+    for mode in ("strict", "carryover"):
+        cfg = _cfg(mode, refill=True, refill_max_groups=2, over_request=1.5)
+        out, _, _ = _run(cfg, engine, FakeTrainer(), 2, score=no_signal)
+        assert [len(r.groups) for r in out] == [4, 4]  # the step closes anyway
+        assert all(r.stats()["dropped_zero_groups"] <= 2 for r in out)
+        assert out[0].stats()["dropped_zero_groups"] == 2
+        engine = FakeEngine(lambda p: 1, 16)
+    cfg = _cfg(refill=True, refill_max_groups=0)
+    out, _, _ = _run(cfg, FakeEngine(lambda p: 1, 16), FakeTrainer(), 1, score=no_signal)
+    assert _seeds(out[0]) == [0, 1, 2, 3] and out[0].zero_groups == []
+
+
+@pytest.mark.parametrize("long_queue", [False, True])
+def test_strict_refill_with_over_request_and_tail_fill(long_queue):
+    engine = FakeEngine(lambda p: 50 if p.seed % 5 == 0 else 1 + p.seed % 4, 20)
+    trainer = FakeTrainer()
+    cfg = _cfg(refill=True, over_request=1.5, long_queue=long_queue, tail_fill=True)
+    out, _, state = _run(cfg, engine, trainer, 6, score=_zero_every_third)
+    for r in out:
+        assert len(r.groups) == 4
+        assert all(g[0].problem.seed % 3 for g in r.groups)  # no zero group trained
+    assert sum(len(r.zero_groups) for r in out) >= 1
+    assert _accounted(out, state)
+    assert [c for c, _ in trainer.calls if c != "accumulate"] == ["finish_step"] * 6
+
+
+def test_carryover_refill():
+    engine = FakeEngine(lambda p: 2 + p.seed % 3, 24)
+    cfg = _cfg("carryover", refill=True, over_request=1.5)
+    out, sched, state = _run(cfg, engine, FakeTrainer(), 5, cost={"step": 1},
+                             score=_zero_every_third)
+    for r in out:
+        assert len(r.groups) == 4 and all(g[0].problem.seed % 3 for g in r.groups)
+    assert sum(len(r.zero_groups) for r in out) >= 5
+    assert all(r.refill_groups == len(r.zero_groups) for r in out)
+    # dropped after the last batch was taken: they would go in the next step's record
+    assert _accounted(out, state, sched._zero)
 
 
 # -- carry-over ------------------------------------------------------------------------------

@@ -10,7 +10,8 @@ The design rests on a few ideas. A step ends as soon as enough answer groups are
 handful of very long answers can't hold the batch hostage. When only a few answers are still
 being generated, the idle capacity goes to computing gradients on the groups that are already
 done. An optional selector steers sampling away from tasks where every answer gets the same score,
-since those groups teach nothing. Every answer records which weights produced it, and the engine's
+since those groups teach nothing, and can refill the step with new groups when such groups are
+dropped. Every answer records which weights produced it, and the engine's
 probabilities are checked against the trainer's, so correctness can be measured rather than
 assumed. Evaluation problems come from a seed range that training never touches.
 
@@ -22,7 +23,7 @@ kernels are out of scope.
 | Component | Job | Code |
 |---|---|---|
 | Task source | Builds a problem from task, seed, language and difficulty, and scores answers | `tasks/` |
-| Prompt selector | Chooses which task buckets to sample from recent reward variance (off by default) | `selector.py` |
+| Prompt selector | Chooses which task buckets to sample from recent reward variance or pass rate, and can raise difficulty (off by default) | `selector.py` |
 | Rollout engine | Generates answers with vLLM, or with transformers for tests and CPU runs | `engine/` |
 | Reward workers | A CPU process pool that scores each answer as soon as it finishes | `rewards/` |
 | Trajectory buffer | Stores tokens, engine log-probabilities, weight version and reward per answer | `buffer.py` |
@@ -187,6 +188,25 @@ skipped (set `train.train_zero_advantage: true` to forward it anyway, as TRL doe
 adaptive`) uses this signal per bucket of task, difficulty and language. It keeps a moving average
 (smoothing 0.1) of how often a bucket's groups have identical rewards and samples each bucket with
 weight one minus that share, with a floor of 0.1.
+
+With `rollout.refill: true` a group with zero advantage is dropped and a new problem is started in
+its place, so each step still trains on `rollout.prompts_per_step` groups that carry signal (DAPO
+dynamic sampling). At most `rollout.refill_max_groups` groups are dropped per step (default twice
+`prompts_per_step`); past that, zero groups are trained on as before. It works with strict and
+carry-over, the long queue and tail fill. Dropped groups still update the selector and count in
+`reward_mean` and `zero_variance_share`; `dropped_zero_groups` and `refill_groups` are logged per
+step.
+
+The curriculum (`tasks.selector: curriculum`, settings under `tasks.curriculum`) keeps the pass
+rates of the last `window` groups per bucket. Once a bucket has `min_groups` of them, it is closed
+when its mean pass rate is at least `easy` or at most `hard`, and opened again after
+`readmit_after` steps with its window cleared. At least one bucket always stays open. With
+`promote: true` a task whose pass rate, pooled over languages, reaches `promote_at` moves one
+difficulty level up, until the highest level that builds; only tasks that start at difficulty 1 or
+more are promoted. With `adaptive_weights` the open buckets are also weighted as by the adaptive
+selector. The state is saved in checkpoints and restored on `--resume`. Evaluation stays at
+`tasks.difficulty`. `tasks.matched: true` forces the curriculum off too, because it would make the
+problems depend on the model's results.
 
 Reward workers run in a process pool with a timeout of `rewards.timeout_seconds` (5) per answer. A
 timeout or a checker error scores 0 and is counted.

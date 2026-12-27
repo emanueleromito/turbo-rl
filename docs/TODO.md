@@ -19,15 +19,15 @@ Ordered by how much they would help someone with a small GPU budget. Ticked line
 
 - [ ] Importance-sampling correction for the engine/trainer mismatch, truncated or masked (TIS,
       MIS). TRL turns it on by default; OpenRLHF has it too.
-- [ ] Dynamic sampling: refill the batch when groups with zero advantage are dropped, so every
+- [x] Dynamic sampling: refill the batch when groups with zero advantage are dropped, so every
       step trains on a full batch (DAPO; OpenRLHF, NeMo-RL, prime-rl
-      `constant_trainer_batch_size`).
+      `constant_trainer_batch_size`). Built: `rollout.refill`.
 - [ ] Loss variants: Dr.GRPO, DAPO Clip-Higher and overlong shaping, CISPO, SAPO, an IPO trust
       region, IcePop, MaxRL, prompt-mean aggregation, a length penalty (TRL, NeMo-RL, prime-rl).
 - [ ] Staleness per token: record it, log the mismatch KL per staleness bin, mask what is too old
       (prime-rl `max_staleness`).
-- [ ] A pass-rate curriculum: a pool of problems by difficulty, admission gates, and the state
-      kept in checkpoints (prime-rl). Fixed difficulty per task is built (`tasks.difficulty`).
+- [x] A pass-rate curriculum: a pool of problems by difficulty, admission gates, and the state
+      kept in checkpoints (prime-rl). Built: `tasks.selector: curriculum`.
 - [x] Exact resume of the data position, queues and random state, as named states in the
       checkpoint; skipping incomplete or damaged checkpoints (`cluster.keep_checkpoints`);
       checkpoints written in the background (`cluster.async_checkpoint`, a CPU copy, not DCP);

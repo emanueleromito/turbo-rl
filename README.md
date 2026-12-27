@@ -16,7 +16,8 @@ or on several machines, since every GPU both generates and trains. To get starte
   being generated, without changing the update.
 - **No compute on groups that teach nothing.** Groups whose answers all get the same reward have
   zero advantage, so they are skipped rather than run through forward and backward. An optional
-  selector also samples less from task buckets where this happens often.
+  selector also samples less from task buckets where this happens often, `rollout.refill` replaces
+  dropped groups so the step keeps its batch, and a pass-rate curriculum can pause or promote tasks.
 - **Correctness is checked rather than assumed.** Every answer records the weights that produced
   it, and the engine's log-probabilities are compared with the trainer's before the first update
   and on every step. A run stops if they drift apart.

@@ -47,6 +47,12 @@ class RolloutConfig(_Model):
     engine_memory_fraction: float = 0.45
     # vLLM only: draft this many tokens by n-gram lookup in the request's own text; 0 = off
     speculative_ngram_tokens: int = 0
+    # dynamic sampling (DAPO): drop groups with zero advantage and launch new prompts until the
+    # step has prompts_per_step groups with signal
+    refill: bool = False
+    # zero-advantage groups dropped per step at most; past it they are trained on as without
+    # refill, so a step always closes. None = 2 * prompts_per_step
+    refill_max_groups: int | None = None
 
 
 class TrainConfig(_Model):
@@ -65,6 +71,29 @@ class TrainConfig(_Model):
     train_zero_advantage: bool = False
 
 
+class CurriculumConfig(_Model):
+    """Pass-rate curriculum (`tasks.selector: curriculum`). A group's pass rate is the share of
+    its answers with reward >= `pass_reward`; a bucket is (task, difficulty, language)."""
+
+    window: int = 16  # last groups per bucket whose pass rates are averaged
+    min_groups: int = 8  # groups in the window before a bucket is gated or a task promoted
+    easy: float = 0.9  # gate a bucket whose average pass rate is at least this
+    hard: float = 0.0  # gate a bucket whose average pass rate is at most this
+    readmit_after: int = 20  # steps a gated bucket waits; then it runs again with a new window
+    pass_reward: float = 1.0
+    promote: bool = False  # raise a task's difficulty by one when solved (difficulty >= 1 only)
+    promote_at: float = 0.8  # pass rate over all the task's languages that promotes
+    adaptive_weights: bool = True  # admitted buckets also get the adaptive selector's weight
+
+    @model_validator(mode="after")
+    def _check(self) -> CurriculumConfig:
+        if not 1 <= self.min_groups <= self.window:
+            raise ValueError("curriculum: need 1 <= min_groups <= window")
+        if not 0 <= self.hard < self.easy <= 1:
+            raise ValueError("curriculum: need 0 <= hard < easy <= 1")
+        return self
+
+
 class TasksConfig(_Model):
     source: Literal["rlvr_taskgen", "jsonl"] = "rlvr_taskgen"
     languages: list[str] = ["en", "it", "de"]  # [all] = every language the source has
@@ -77,7 +106,8 @@ class TasksConfig(_Model):
     difficulty: int | dict[str, int] = 0
     path: str | None = None  # jsonl: the training file
     matched: bool = False
-    selector: Literal["off", "adaptive"] = "off"
+    selector: Literal["off", "adaptive", "curriculum"] = "off"
+    curriculum: CurriculumConfig = CurriculumConfig()
 
     @field_validator("selector", mode="before")
     @classmethod
@@ -162,6 +192,11 @@ class Config(_Model):
             self.rollout.over_request = 1.5 if self.mode == "carryover" else 1.25
         if self.tasks.matched:  # the problems may not depend on the answers
             self.tasks.selector = "off"
+        r = self.rollout
+        if r.refill_max_groups is None:
+            r.refill_max_groups = 2 * r.prompts_per_step
+        if r.refill_max_groups < 0:
+            raise ValueError("rollout.refill_max_groups must be >= 0")
         return self
 
 
