@@ -20,8 +20,8 @@ rubrics with group rewards or own advantages, completion-format envs, and judge 
 `allow_judge` is set (they call a model for every answer).
 
 The env cannot be pickled and registers signal handlers (main thread only), so the source pickles
-as its config and each reward worker loads the env and its rows once, on first use, in its main
-thread (a worker's first answer therefore waits for the env to load).
+as its config and each reward worker loads the env and its rows once, in its main thread. The
+reward pool calls `warm()` in every worker when the pool starts, before any answer is timed.
 """
 
 from __future__ import annotations

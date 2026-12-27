@@ -88,7 +88,7 @@ class RewardPool:
 def score_group(pool: RewardPool, guards: list, group: list) -> None:
     """Set `reward` and `in_loss` on a finished group. Answers a cluster worker already scored
     keep their reward. A stopped straggler has reward 0 and stays in the loss up to its last
-    token; an answer that hit the token limit is never in the loss."""
+    token; with the `drop_truncated` guard an answer that hit the token limit is not in the loss."""
     todo = [r for r in group if r.reward is None and r.finish_reason != "cancelled"]
     for r, score in zip(todo, pool.score([(r.problem, r.text) for r in todo])):
         r.reward, r.in_loss = apply_guards(guards, r, score)

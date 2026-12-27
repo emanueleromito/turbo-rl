@@ -1,5 +1,7 @@
 # To do
 
+Planned and open work. What is built but not measured is listed in [LIMITS.md](LIMITS.md).
+
 - [x] W&B logging (`logging.wandb`; needs `wandb` installed).
 - [x] A fallback for carry-over when serving two adapters at once slows the engine by more than
       15%: `train.carryover_drain` finishes the old answers before the new weights load.
@@ -59,7 +61,8 @@ Ordered by how much they would help someone with a small GPU budget. Ticked line
       each request to its adapter and grouping DDP by adapter, and the languages would no longer
       share what they learn. Serving two versions of one adapter, which carry-over needs, is built.
 - [x] Fairer TRL baselines: `scripts/train_trl.py --baseline sleep|dapo|async`, Modal arms
-      `big-trl-sleep`, `big-trl-dapo`, `big-trl-async`. Written, not yet run.
+      `big-trl-sleep`, `big-trl-dapo`, `big-trl-async`. Written, not yet run; only the
+      default `colocate` baseline has a result (README).
 
 ## Design: multi-turn verifiers envs
 

@@ -1,7 +1,7 @@
 """Evaluation: greedy decoding on evaluation seeds (>= 1e9) of the training and held-out tasks in
 every configured language, plus each benchmark file. Each eval runs on one weight version. The
-score is the checker's score of the <answer> tag text (0 without a tag), with no format bonus and
-no working-length guard.
+score is the checker's score of the <answer> tag text (0 without a tag) when `answer_tag` is in
+`rewards.guards`, else of the whole stripped reply; no other guard applies.
 """
 
 from __future__ import annotations

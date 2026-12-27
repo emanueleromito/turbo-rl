@@ -1,7 +1,8 @@
 """Step loop: the scheduler runs each step, the controller logs, evaluates and checkpoints.
 
-Before the first update, the agreement check compares engine and trainer log-probabilities and
-stops the run above `check.agreement_max_gap`.
+Before the first update, the agreement check compares engine and trainer log-probabilities.
+Above `check.agreement_max_gap` it stops the run with `loss.mismatch: stop` (or a NaN gap) and
+only warns with `correct` or `warn`. The gap of each step is logged, with a warning above the max.
 
 Checkpoints hold named states (trainer, sampler, selector, scheduler, rng); a new component adds
 its own name. A lost worker raises WorkerLost; with `cluster.max_restarts` the run relaunches the
