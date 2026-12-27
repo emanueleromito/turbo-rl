@@ -21,6 +21,15 @@ def score_text(source, problem: Problem, text: str, tag_only: bool) -> float:
     return 0.0 if answer is None else float(source.score(problem, answer))
 
 
+def _warm(source, ready) -> None:
+    """Pool initializer for sources with a slow first use (`warm()`, e.g. verifiers envs)."""
+    try:
+        source.warm()
+    except Exception:  # a dying initializer would be respawned forever; the answers fail instead
+        pass
+    ready.put(True)
+
+
 def _work(args) -> tuple[float, bool]:
     try:
         return score_text(*args), False
@@ -39,7 +48,15 @@ class RewardPool:
         self._pool = self._new_pool()
 
     def _new_pool(self):
-        return mp.get_context("spawn").Pool(self.workers)
+        ctx = mp.get_context("spawn")
+        if not hasattr(self.source, "warm"):
+            return ctx.Pool(self.workers)
+        # load in every worker before the first timed answer (a failed load fails the answers)
+        ready = ctx.Queue()
+        pool = ctx.Pool(self.workers, initializer=_warm, initargs=(self.source, ready))
+        for _ in range(self.workers):
+            ready.get()
+        return pool
 
     def score(self, items: list[tuple[Problem, str]], source=None) -> list[float]:
         """Scores in item order; `source` overrides the pool's (benchmarks in evaluation)."""

@@ -91,6 +91,37 @@ otherwise, so the prompt or the system message has to ask for that tag. The rewa
 `rewards.guards` add a small bonus for a well-formed reply and give nothing to replies with no
 working before the answer; `src/turbo_rl/rewards/guards.py` explains each one.
 
+## Train on a verifiers env
+
+turbo-rl can train on a single-turn [verifiers](https://github.com/PrimeIntellect-ai/verifiers)
+environment, the kind `prime-rl` uses. Install verifiers and the env package in your own venv
+(they are not turbo-rl dependencies); the code is written against verifiers commit `1f457da1`.
+
+    tasks:
+      source: verifiers
+      languages: [en]            # must include tasks.verifiers.language
+      verifiers:
+        env: dolci-ifeval-env    # the name load_environment takes
+        args: {num_eval_examples: 200}
+        language: en
+    rewards:
+      guards: [drop_truncated]
+
+The prompt and system prompt come from the env, and its rubric scores the whole reply, so the
+`answer_tag`, `format_bonus` and `min_working` guards are refused. Evaluation uses the env's eval
+dataset; if it has none, set `holdout` to keep the last rows of the training set for evaluation.
+Envs whose eval set comes from the training split (like `dolci-ifeval-env`) need
+`num_eval_examples`, otherwise every training row would be dropped as an eval row.
+
+Multi-turn and tool envs are refused with an error. Envs with an LLM judge are refused too,
+unless `tasks.verifiers.allow_judge: true`. Before turning it on, know that every answer then
+costs one paid API call (and may need a larger `rewards.timeout_seconds`), and that the judge's
+outputs become training signal: check the judge model's licence and terms, and record which model
+judged.
+
+`tests/test_verifiers_env.py` runs against a fake verifiers module. `tests/test_verifiers_real.py`
+runs against the real one and is skipped when verifiers is not installed.
+
 ## Resuming
 
 A stopped run can go on from its last checkpoint:

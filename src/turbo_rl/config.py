@@ -65,8 +65,19 @@ class TrainConfig(_Model):
     train_zero_advantage: bool = False
 
 
+class VerifiersConfig(_Model):
+    """`tasks.source: verifiers`: one verifiers environment (tasks/verifiers_env.py)."""
+
+    env: str | None = None  # env id for verifiers.load_environment, e.g. "dolci-ifeval-env"
+    args: dict[str, Any] = {}  # keyword arguments of the env's load_environment
+    task: str | None = None  # task name in logs and results; None = the env id
+    language: str = "en"  # the language of the env's prompts
+    holdout: int = 0  # no eval dataset: the last `holdout` training rows become the eval set
+    allow_judge: bool = False  # judge rubrics call a model for every answer (cost, provenance)
+
+
 class TasksConfig(_Model):
-    source: Literal["rlvr_taskgen", "jsonl"] = "rlvr_taskgen"
+    source: Literal["rlvr_taskgen", "jsonl", "verifiers"] = "rlvr_taskgen"
     languages: list[str] = ["en", "it", "de"]  # [all] = every language the source has
     held_out_tasks: list[str] = []
     train_tasks: list[str] | None = None  # None = every task of the source except held-out
@@ -78,6 +89,7 @@ class TasksConfig(_Model):
     path: str | None = None  # jsonl: the training file
     matched: bool = False
     selector: Literal["off", "adaptive"] = "off"
+    verifiers: VerifiersConfig = VerifiersConfig()
 
     @field_validator("selector", mode="before")
     @classmethod
@@ -145,6 +157,14 @@ class Config(_Model):
             self.rollout.over_request = 1.5 if self.mode == "carryover" else 1.25
         if self.tasks.matched:  # the problems may not depend on the answers
             self.tasks.selector = "off"
+        if self.tasks.source == "verifiers":
+            # the env's rubric scores the whole reply; these guards assume <answer> tags
+            tagged = [g for g in ("answer_tag", "format_bonus", "min_working")
+                      if g in self.rewards.guards]
+            if tagged:
+                raise ValueError(f"tasks.source verifiers: remove the reward guards {tagged} "
+                                 "(the env's rubric scores the whole reply), e.g. "
+                                 "rewards.guards: [drop_truncated]")
         return self
 
 

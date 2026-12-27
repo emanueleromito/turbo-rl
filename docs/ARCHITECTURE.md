@@ -151,10 +151,23 @@ logged with every run.
 
 ## Tasks, rewards and evaluation
 
-A task name, a seed and a language fully determine a problem. Two task sources exist
-(`tasks.source`): `rlvr_taskgen`, which wraps the rlvr-taskgen package, and `jsonl`, which reads a
+A task name, a seed and a language fully determine a problem. Three task sources exist
+(`tasks.source`): `rlvr_taskgen`, which wraps the rlvr-taskgen package; `jsonl`, which reads a
 fixed file and scores by exact match after stripping whitespace (the format is described in
-`tasks/jsonl.py`). `tasks.difficulty`, one value or one per task, picks the rlvr-taskgen
+`tasks/jsonl.py`); and `verifiers`, which loads a single-turn
+[verifiers](https://github.com/PrimeIntellect-ai/verifiers) environment (`tasks/verifiers_env.py`).
+
+The verifiers source is written against verifiers commit
+`1f457da17a0408ef062f2c11576e67d2cd66126a` (v0.2.1 plus 6 commits; it reports `0.2.2.dev6`), the
+one the OpenEuroLLM `prime-rl` fork pins. verifiers is MIT-licensed (Prime Intellect); each
+environment package has its own licence. verifiers is an optional import, not a dependency. A
+training seed `s` maps to row `s mod n` of the env's dataset, and evaluation seed `k` to row `k` of
+its eval dataset, or of the last `tasks.verifiers.holdout` training rows when the env has none.
+Training rows whose prompt is also in the eval set are dropped. The answer is scored by the env's
+own rubric (async reward functions are fine), as one assistant message. Multi-turn, tool, image
+and group-scored envs are refused, and so are LLM-judge rubrics unless
+`tasks.verifiers.allow_judge` is on. Each reward worker loads the env once, when the pool starts
+and before any answer timer runs. `tasks.difficulty`, one value or one per task, picks the rlvr-taskgen
 difficulty: 0 is the task's default and k is level k - 1 of its curriculum.
 `scripts/check_difficulty.py` lists the levels that fail to generate.
 

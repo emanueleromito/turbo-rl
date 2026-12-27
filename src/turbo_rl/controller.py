@@ -70,6 +70,10 @@ def make_source(cfg):
         if not cfg.tasks.path:
             raise ValueError("tasks.source jsonl needs tasks.path")
         return JsonlSource(cfg.tasks.path)
+    if cfg.tasks.source == "verifiers":
+        from turbo_rl.tasks.verifiers_env import VerifiersSource
+
+        return VerifiersSource(cfg.tasks.verifiers)
     from turbo_rl.tasks.rlvr_taskgen import RlvrTaskgenSource
 
     return RlvrTaskgenSource(cfg.tasks.min_level)
