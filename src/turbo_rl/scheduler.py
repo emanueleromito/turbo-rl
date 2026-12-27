@@ -77,10 +77,10 @@ def _flat(groups):
     return [r for g in groups for r in g]
 
 
-def has_signal(group: list[Rollout]) -> bool:
+def has_signal(group: list[Rollout], cfg) -> bool:
     """Whether the trainer would forward any answer of this group: in the loss, with tokens and
-    a non-zero advantage."""
-    adv = group_advantages(torch.tensor([r.reward for r in group]), len(group)).tolist()
+    a non-zero advantage (the advantages the trainer gets, so loss shaping counts)."""
+    adv = step_advantages(group, cfg)
     return any(a != 0 and r.in_loss and r.token_ids for r, a in zip(group, adv))
 
 
@@ -256,7 +256,7 @@ class StrictScheduler(_Scheduler):
             if len(scored) == need:
                 return  # closed while this one was scored
             count["waiting"] -= 1
-            if len(zero) < r.refill_max_groups and not has_signal(group):
+            if len(zero) < r.refill_max_groups and not has_signal(group, self.cfg):
                 zero[run.gid] = group
                 if len(scored) + count["waiting"] < need:
                     count["waiting"] += 1
@@ -374,7 +374,7 @@ class CarryoverScheduler(_Scheduler):
             self._drop([run.gid])
         elif (self.cfg.rollout.refill and not self._closing
               and len(self._zero) < self.cfg.rollout.refill_max_groups
-              and not has_signal(group)):
+              and not has_signal(group, self.cfg)):
             del self.open[run.gid]  # prompt used up; a new group takes its place
             self._zero.append(group)
             self._fill()
