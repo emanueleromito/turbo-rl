@@ -32,6 +32,7 @@ Source read for each call (vLLM 0.35.0 sdist, TRL 1.20.0 wheel):
   cannot be used again for another path. At most `max_loras` adapters run in one batch and
   `max_lora_rank` takes fixed values only (`config/lora.py`). Prefix-cache keys include the
   adapter's name and path (`v1/core/kv_cache_utils.py`), so versions never share cached blocks.
+The internal paths above are named in `engine/vllm_compat.py` and probed when the engine starts.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ import threading
 from collections import deque
 from dataclasses import dataclass, field
 
+from turbo_rl.engine import vllm_compat as compat
 from turbo_rl.engine.base import Rollout
 from turbo_rl.tasks.base import Problem
 
@@ -72,6 +74,16 @@ def lora_kwargs(cfg) -> dict:
     n = cfg.train.max_version_lag + 1
     return dict(enable_lora=True, max_loras=n, max_cpu_loras=n,
                 max_lora_rank=min(r for r in LORA_RANKS if r >= cfg.model.lora.rank))
+
+
+def speculative_kwargs(rollout) -> dict:
+    """`LLM` arguments for n-gram speculative decoding (vllm `config/speculative.py`; the n-gram
+    window defaults to 5 tokens in `v1/worker/gpu/spec_decode/ngram/config.py`). vLLM's drafter
+    matches the request's own prompt and output only, not other rollouts."""
+    k = rollout.speculative_ngram_tokens
+    if not k:
+        return {}
+    return {"speculative_config": {"method": "ngram", "num_speculative_tokens": k}}
 
 
 def write_adapter(path: str, lora, tensors: dict) -> None:
@@ -135,6 +147,7 @@ class VLLMEngine:
     def __init__(self, cfg, tokenizer) -> None:
         from vllm import LLM
 
+        compat.check_version()
         self.cfg = cfg
         self.tokenizer = tokenizer
         self.max_slots = max_slots_for(cfg.rollout)
@@ -156,7 +169,9 @@ class VLLMEngine:
             kwargs["max_model_len"] = cfg.model.max_model_len
         if cfg.model.lora.enabled:
             kwargs |= lora_kwargs(cfg)
+        kwargs |= speculative_kwargs(cfg.rollout)
         self._llm = LLM(**kwargs)
+        compat.probe(self._llm, full_weights=not cfg.model.lora.enabled)
         # version -> (LoRARequest, its directory); version 0 is the base model, no adapter
         self._adapters: dict[int, tuple] = {0: (None, None)}
         self._lora_ids = itertools.count(1)
@@ -220,13 +235,13 @@ class VLLMEngine:
             self._aborts.append(group)
 
     def busy_slots(self) -> int:
-        return len(self._llm.llm_engine.engine_core.engine_core.scheduler.running)
+        return len(compat.get(self._llm, "scheduler").running)
 
     def progress(self, group_id: int) -> list[tuple[int, bool]] | None:
         group = self._groups.get(group_id)
         if group is None:
             return None
-        requests = self._llm.llm_engine.engine_core.engine_core.scheduler.requests
+        requests = compat.get(self._llm, "scheduler").requests
         out = []
         for i, res in enumerate(group.results):
             req = requests.get(group.ids[i]) if group.ids else None
@@ -240,7 +255,7 @@ class VLLMEngine:
         if self.cfg.model.lora.enabled:
             self._load_adapter(version, dict(weights))
             return
-        model = self._llm.llm_engine.model_executor.driver_worker.model_runner.model
+        model = compat.get(self._llm, "model")
         with self._step_lock:
             for name, tensor in weights:
                 # TRL `_fix_param_name_to_vllm`: drop the gradient-checkpointing wrapper prefix
@@ -306,7 +321,7 @@ class VLLMEngine:
         if not group.ids:
             return Rollout(group.problem, group.gid, [], [], "", group.version, "cancelled",
                            in_loss=False)
-        state = self._llm.llm_engine.output_processor.request_states[group.ids[index]]
+        state = compat.get(self._llm, "request_states")[group.ids[index]]
         out = state.make_request_output([], None, FinishReason.ABORT, None)
         return to_rollout(group.problem, group.gid, group.version, out.outputs[0])
 
@@ -337,7 +352,7 @@ class VLLMEngine:
                     lora["lora_request"] = self._adapters[group.version][0]
                 ids = group.ids = self._llm.enqueue(prompts, params, use_tqdm=False, **lora)
                 for i, rid in enumerate(ids):  # internal id -> external id (see top)
-                    self._requests[rid.rsplit("-", 1)[0]] = (group, i)
+                    self._requests[compat.external_id(rid)] = (group, i)
             self._abort_cancelled()
             if self._reset_pending and not self._requests:
                 self._reset_pending = not self._llm.reset_prefix_cache()

@@ -163,15 +163,20 @@ class _Scheduler:
 
     def _sync(self, rec) -> None:
         with rec.span(0, "sync"):
-            self._unload()  # first, so that at most max_version_lag + 1 versions are loaded
+            # first, so that at most max_version_lag + 1 versions are loaded (one when draining:
+            # nothing runs on the current weights any more)
+            self._unload(keep_current=not (self.cfg.mode == "carryover"
+                                           and self.cfg.train.carryover_drain))
             self.engine.load_weights(self.trainer.version, self.trainer.weights())
             self.engine_version = self.trainer.version
             self._loaded.add(self.engine_version)
             self._unload()
 
-    def _unload(self) -> None:
+    def _unload(self, keep_current: bool = True) -> None:
         """Unload the old versions that no running group uses."""
-        used = {r.version for r in self.open.values() if r.running} | {self.engine_version}
+        used = {r.version for r in self.open.values() if r.running}
+        if keep_current:
+            used.add(self.engine_version)
         for version in sorted(self._loaded - used):
             self.engine.unload_version(version)
         self._loaded &= used
@@ -275,6 +280,7 @@ class CarryoverScheduler(_Scheduler):
         super().__init__(*args)
         self.buffer = TrajectoryBuffer()
         r = self.cfg.rollout
+        self.need = r.prompts_per_step
         self.in_flight = math.ceil(r.prompts_per_step * r.over_request)
         self._tasks: set[asyncio.Task] = set()
         self._error: BaseException | None = None
@@ -284,8 +290,16 @@ class CarryoverScheduler(_Scheduler):
     def _oldest(self) -> int:
         return self.trainer.version - self.cfg.train.max_version_lag
 
+    def _room(self) -> bool:
+        running = sum(r.running for r in self.open.values())
+        if self.cfg.train.carryover_drain:
+            # every running group finishes on the current weights and waits in the buffer for
+            # the next step: more than one step's worth would go stale
+            return running < self.in_flight and len(self.open) < 2 * self.need
+        return running < self.in_flight
+
     def _fill(self) -> None:
-        while self._refill and sum(r.running for r in self.open.values()) < self.in_flight:
+        while self._refill and self._room():
             run, seed = self._open(self.queue.popleft() if self.queue else next(self.problems))
             task = asyncio.ensure_future(self._run_group(run, seed))
             self._tasks.add(task)
@@ -327,12 +341,16 @@ class CarryoverScheduler(_Scheduler):
             groups, version = self.buffer.take(need), self.trainer.version
             for g in groups:
                 del self.open[g[0].group_id]
+            drain = self.cfg.train.carryover_drain
+            self._refill = not drain  # drain: what runs now is the next step's batch
             out = await self._train(rec, self.trainer.step, groups)
         finally:
             self._refill = False
             if watch:
                 watch.cancel()
         await self._drop_stale()
+        if drain:
+            await self._finish_running()
         self._sync(rec)
         rec.interval(0, "generate", start, rec.clock())
         return StepResult(groups, version, out, stale_groups=self._stale)
@@ -345,6 +363,13 @@ class CarryoverScheduler(_Scheduler):
         old = [r for r in self.open.values() if r.running and r.version < oldest]
         self._cancel(old)
         while any(r.running for r in old):
+            await self._wait()
+            if self._error:
+                raise self._error
+
+    async def _finish_running(self) -> None:
+        """Wait until every launched group is scored; nothing new is launched meanwhile."""
+        while self._tasks:
             await self._wait()
             if self._error:
                 raise self._error

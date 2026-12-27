@@ -355,3 +355,57 @@ def test_unload_aborts_cancelled_requests_first(monkeypatch):
 
     asyncio.run(go())
     assert llm.calls == [("add", "v1"), ("abort", 2), ("remove", 1)] and not eng._requests
+
+
+def test_speculative_kwargs_map_to_vllm_ngram():
+    from turbo_rl.engine.vllm import speculative_kwargs
+
+    cfg = Config.model_validate({})
+    assert speculative_kwargs(cfg.rollout) == {}
+    cfg = Config.model_validate({"rollout": {"speculative_ngram_tokens": 4}})
+    assert speculative_kwargs(cfg.rollout) == {
+        "speculative_config": {"method": "ngram", "num_speculative_tokens": 4}}
+
+
+def test_speculative_needs_vllm_backend():
+    from turbo_rl.controller import check_implemented
+
+    cfg = Config.model_validate({"rollout": {"backend": "hf", "speculative_ngram_tokens": 4}})
+    with pytest.raises(ValueError, match="needs rollout.backend vllm"):
+        check_implemented(cfg)
+
+
+def test_compat_probe_accepts_the_pinned_layout():
+    from turbo_rl.engine import vllm_compat as compat
+
+    llm = _FakeLLM()
+    compat.probe(llm, full_weights=False)
+    assert compat.get(llm, "scheduler") is llm.llm_engine.engine_core.engine_core.scheduler
+    assert compat.external_id("12-a1b2c3d4") == "12"
+    assert compat.external_id("a-b-a1b2c3d4") == "a-b"
+
+
+def test_compat_probe_names_a_moved_path():
+    from turbo_rl.engine import vllm_compat as compat
+
+    llm = _FakeLLM()
+    with pytest.raises(compat.VLLMCompatError, match="model_executor"):
+        compat.probe(llm, full_weights=True)  # the fake has no model executor
+    del llm.llm_engine.engine_core.engine_core.scheduler.requests
+    with pytest.raises(compat.VLLMCompatError, match="requests"):
+        compat.probe(llm, full_weights=False)
+    llm.llm_engine.engine_core = SimpleNamespace()
+    with pytest.raises(compat.VLLMCompatError, match="engine_core.engine_core.scheduler"):
+        compat.get(llm, "scheduler")
+
+
+def test_compat_version_check(monkeypatch):
+    from turbo_rl.engine import vllm_compat as compat
+
+    compat.check_version(compat.PINNED)
+    monkeypatch.delenv(compat.ANY_VERSION_ENV, raising=False)
+    with pytest.raises(compat.VLLMCompatError, match="tested on"):
+        compat.check_version("0.36.0")
+    monkeypatch.setenv(compat.ANY_VERSION_ENV, "1")
+    with pytest.warns(UserWarning, match="not the tested"):
+        compat.check_version("0.36.0")

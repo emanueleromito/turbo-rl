@@ -17,6 +17,7 @@ This costs money. Nothing here runs unless you call `modal run`.
     modal run --detach scripts/modal_run.py --arm big-trl            # the same setting in TRL
     modal run --detach scripts/modal_run.py --arm big-trl --gpus 2   # goes to big-trl2-s1-15steps
     modal run --detach scripts/modal_run.py --arm gpu-test           # tests/test_gpu.py
+    modal run --detach scripts/modal_run.py --arm two-machines       # 2 machines x 8 H100
     modal volume get turbo-rl-runs /runs/armA-s1 _local/modal_runs
 
 The image is the pilot's (rlvr-taskgen `experiments/multilingual-rl/code/modal_train.py`) plus this
@@ -29,6 +30,7 @@ cover the same tasks. Every run has a timeout (TIMEOUTS), which caps what it can
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -41,7 +43,20 @@ REMOTE_TASKGEN = "/root/rlvr-taskgen"
 _here = Path(__file__).resolve().parents
 _local = len(_here) > 1 and (_here[1] / "src" / "turbo_rl").is_dir()
 ROOT = _here[1] if _local else Path(REMOTE)  # in the container this file sits in /root
-TASKGEN = ROOT.parent / "rlvr-taskgen" if _local else Path(REMOTE_TASKGEN)
+
+
+def _find_taskgen(root: Path) -> Path:
+    """$TURBO_RL_TASKGEN_DIR, else the first `rlvr-taskgen` beside turbo-rl or a parent of it
+    (a git worktree sits under turbo-rl/.claude/worktrees/)."""
+    if os.environ.get("TURBO_RL_TASKGEN_DIR"):
+        return Path(os.environ["TURBO_RL_TASKGEN_DIR"])
+    for parent in root.parents:
+        if (parent / "rlvr-taskgen").is_dir():
+            return parent / "rlvr-taskgen"
+    return root.parent / "rlvr-taskgen"
+
+
+TASKGEN = _find_taskgen(ROOT) if _local else Path(REMOTE_TASKGEN)
 
 # Copied from the pilot's modal_train.py, unchanged.
 VLLM_VERSION = "0.35.0"
@@ -68,8 +83,16 @@ BIG = ("Qwen/Qwen3-4B", "1cfa9a7208912126459214e8b04321603b3df60c")
 BIG_ARMS = ("big-turbo", "big-turbo-zero", "big-trl")
 BIG_STEPS = 15
 BIG_MAX_GPUS = 2
+# Two machines that reach each other (Modal's multi-node clusters, which may need access):
+# each container must take every GPU of its host, so this is 2 x 8 GPUs, one worker per GPU,
+# the controller in the first container.
+TWO_GPUS_PER_HOST = 8
+TWO_GPU = f"H100:{TWO_GPUS_PER_HOST}"
+TWO_STEPS = 20
+TWO_PORT = 5555
 # Seconds. A full pilot run took about 1.5 h with its evals.
-TIMEOUTS = {"gpu-test": 3600, "short": 45 * 60, "full": 3 * 3600, "big": 35 * 60}
+TIMEOUTS = {"gpu-test": 3600, "short": 45 * 60, "full": 3 * 3600, "big": 35 * 60,
+            "two": 40 * 60}
 EVAL_COMMON = ["--seed", "42", "--max-tokens", "1024"]
 PILOT_EVALS = {
     "eval": ["--n", "30", "--languages", "all", *EVAL_COMMON],
@@ -253,11 +276,82 @@ def run_big(arm: str, seed: int, steps: int, gpus: int = 1) -> str:
     return f"{name}: {times}"
 
 
+def _wait_for_port(host: str, port: int, timeout_s: float) -> None:
+    """A worker gives up 30 s after it starts without a controller, so start it only once the
+    controller listens."""
+    import socket
+
+    end = time.monotonic() + timeout_s
+    while True:
+        try:
+            socket.create_connection((host, port), timeout=5).close()
+            return
+        except OSError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(2)
+
+
+@app.function(gpu=TWO_GPU, volumes={"/vol": volume}, timeout=TIMEOUTS["two"])
+@modal.clustered(size=2)
+def run_two(seed: int, steps: int, token: str) -> str:
+    """turbo-rl strict across two machines with `cluster.launcher: external`: every container
+    starts one worker per GPU, the first also runs the controller. Speed only, no evals."""
+    import os
+
+    cluster = modal.Cluster.from_context()
+    rank, ips = cluster.container_rank(), cluster.container_ips("ipv4")
+    os.environ["HF_HOME"] = "/vol/hf" if rank == 0 else "/tmp/hf"  # one writer on the volume
+    from huggingface_hub import snapshot_download
+
+    base = snapshot_download(BASE[0], revision=BASE[1])
+    env = {**os.environ, "TURBO_RL_TOKEN": token, "PYTORCH_CUDA_ALLOC_CONF":
+           "expandable_segments:True",
+           "PYTHONPATH": f"{REMOTE_TASKGEN}:{REMOTE_TASKGEN}/envs/rlvr_taskgen_env"}
+    name = f"two-machines-s{seed}-{steps}steps"
+    out = Path("/vol/runs") / name
+    if rank == 0:
+        out.mkdir(parents=True, exist_ok=True)
+        cfg = Path("/tmp") / f"{name}.yaml"
+        _override(Path(REMOTE) / CONFIGS["B"], cfg, name, seed, steps, base,
+                  {"cluster": {"launcher": "external",
+                               "workers": len(ips) * TWO_GPUS_PER_HOST,
+                               "controller_port": TWO_PORT}})
+        t0 = time.time()
+        controller = subprocess.Popen(["turbo-rl", "train", str(cfg)], env=env, cwd=REMOTE)
+    _wait_for_port(ips[0], TWO_PORT, 600)
+    workers = [subprocess.Popen(["turbo-rl", "worker", "--controller", f"{ips[0]}:{TWO_PORT}",
+                                 "--gpu", str(i)], env=env, cwd=REMOTE)
+               for i in range(TWO_GPUS_PER_HOST)]
+    if rank:
+        return f"container {rank}: workers exited with {[w.wait() for w in workers]}"
+    while True:  # commit every 2 minutes so partial output survives a stop
+        try:
+            rc = controller.wait(timeout=120)
+            break
+        except subprocess.TimeoutExpired:
+            volume.commit()
+    times = {"train_s": round(time.time() - t0), "exit": rc, "machines": len(ips),
+             "gpus": len(ips) * TWO_GPUS_PER_HOST}
+    (out / "times.json").write_text(json.dumps(times) + "\n")
+    volume.commit()
+    for w in workers:
+        w.wait(120)
+    if rc:
+        raise RuntimeError(f"{name}: training exited with {rc}")
+    return f"{name}: {times}"
+
+
 @app.local_entrypoint()
 def main(arm: str, seed: int = 1, gpus: int = 1, steps: int = FULL_STEPS,
          dtype: str = "bf16"):
     if arm == "big-download":
         print(download_big.remote())
+        return
+    if arm == "two-machines":
+        import secrets
+
+        print(run_two.remote(seed, min(steps, TWO_STEPS), secrets.token_hex(32)))
         return
     if arm in BIG_ARMS:
         if not 1 <= gpus <= BIG_MAX_GPUS or dtype != "bf16" or steps < 1:

@@ -23,11 +23,12 @@ if not torch.cuda.is_available() or importlib.util.find_spec("vllm") is None:
     pytest.skip("needs a CUDA GPU and vllm", allow_module_level=True)
 
 ROOT = Path(__file__).resolve().parents[1]
+DRAIN_SLOWDOWN = 0.15  # above this, finishing the old answers before the new adapter pays
 
 
 def test_two_adapter_throughput(tmp_path, capsys):
     """Tokens per second with every request on one adapter, and with half on each of two.
-    Reports the slowdown; docs/TODO.md plans draining old answers first when it is over 15%."""
+    Reports the slowdown, and recommends `train.carryover_drain` when it is over 15%."""
     import asyncio
     import time
 
@@ -75,13 +76,25 @@ def test_two_adapter_throughput(tmp_path, capsys):
         one.append(asyncio.run(run([2])))
         two.append(asyncio.run(run([1, 2])))
     a, b = statistics.median(one), statistics.median(two)
-    result = {"one_adapter_tok_s": one, "two_adapters_tok_s": two, "slowdown": 1 - b / a}
+    result = {"one_adapter_tok_s": one, "two_adapters_tok_s": two, "slowdown": 1 - b / a,
+              "recommend_carryover_drain": 1 - b / a > DRAIN_SLOWDOWN}
     with capsys.disabled():
         print("\ntwo-adapter throughput:", json.dumps(result))
 
 
-def test_five_steps_vllm_agreement(tmp_path):
+@pytest.mark.parametrize("variant", ["sync", "carryover_drain_full", "speculative_ngram"])
+def test_five_steps_vllm_agreement(tmp_path, variant, capsys):
+    """`sync`: the pilot as is. `carryover_drain_full`: carry-over with full fine-tuning, which
+    `train.carryover_drain` allows (the old answers finish before the weights change).
+    `speculative_ngram`: the pilot with n-gram speculative decoding; its log-probabilities must
+    still agree with the trainer's. Each variant prints its tokens per second, to compare."""
     cfg = yaml.safe_load((ROOT / "configs" / "pilot_sync.yaml").read_text(encoding="utf-8"))
+    if variant == "carryover_drain_full":
+        cfg["mode"] = "carryover"
+        cfg.setdefault("train", {})["carryover_drain"] = True
+        cfg.setdefault("model", {}).setdefault("lora", {})["enabled"] = False
+    if variant == "speculative_ngram":
+        cfg.setdefault("rollout", {})["speculative_ngram_tokens"] = 4
     cfg.setdefault("run", {}).update(name="gpu-test", steps=5, output_dir=str(tmp_path))
     cfg.setdefault("rollout", {})["backend"] = "vllm"
     if os.environ.get("TURBO_RL_TEST_MODEL"):  # pinned local snapshot (set by modal_run.py)
@@ -107,3 +120,6 @@ def test_five_steps_vllm_agreement(tmp_path):
     summary = json.loads((tmp_path / "gpu-test" / "summary.json").read_text(encoding="utf-8"))
     assert isinstance(summary["agreement_check_gap"], float)
     assert summary["agreement_check_gap"] <= max_gap
+    with capsys.disabled():
+        print(f"\n{variant}:", json.dumps({k: summary.get(k) for k in (
+            "tokens_per_s", "tokens_per_s_per_gpu", "model_tflops_per_s_per_gpu", "mfu")}))

@@ -2,6 +2,8 @@
 built offline (nothing is downloaded)."""
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +11,17 @@ CHAT_TEMPLATE = (
     "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
     "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
 )
+
+
+def taskgen_dir() -> Path | None:
+    """The rlvr-taskgen checkout: $TURBO_RL_TASKGEN_DIR, else the first `rlvr-taskgen` beside
+    turbo-rl or beside a parent of it (a git worktree sits under turbo-rl/.claude/worktrees/)."""
+    if os.environ.get("TURBO_RL_TASKGEN_DIR"):
+        return Path(os.environ["TURBO_RL_TASKGEN_DIR"])
+    for parent in Path(__file__).resolve().parents[1:]:
+        if (parent / "rlvr-taskgen").is_dir():
+            return parent / "rlvr-taskgen"
+    return None
 
 
 def make_tokenizer():

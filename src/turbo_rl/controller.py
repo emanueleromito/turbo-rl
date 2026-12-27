@@ -31,6 +31,7 @@ from turbo_rl.scheduler import CarryoverScheduler, StrictScheduler, request_seed
 from turbo_rl.selector import Selector
 from turbo_rl.tasks.base import TrainSampler, eval_seeds
 from turbo_rl.trainer.ddp import Trainer, _gaps
+from turbo_rl.wandb_log import WandbLogger, check_available
 
 SLOT_PERIOD_S = 0.1
 
@@ -38,10 +39,28 @@ SLOT_PERIOD_S = 0.1
 def check_implemented(cfg) -> None:
     """Fail at start for settings that cannot run."""
     if cfg.logging.wandb:
-        raise NotImplementedError("logging.wandb is not implemented")
-    if cfg.mode == "carryover" and not cfg.model.lora.enabled:
-        raise ValueError("mode carryover needs model.lora.enabled: running answers finish on the "
-                         "adapter they started with")
+        check_available()
+    if cfg.mode == "carryover" and not (cfg.model.lora.enabled or cfg.train.carryover_drain):
+        raise ValueError("mode carryover needs model.lora.enabled or train.carryover_drain: "
+                         "running answers finish on the weights they started with")
+    if cfg.rollout.speculative_ngram_tokens < 0:
+        raise ValueError("rollout.speculative_ngram_tokens must be >= 0")
+    if cfg.rollout.speculative_ngram_tokens and cfg.rollout.backend != "vllm":
+        raise ValueError("rollout.speculative_ngram_tokens needs rollout.backend vllm")
+
+
+def count_params(cfg) -> int | None:
+    """Parameters of the base model, counted on the meta device (no weights loaded)."""
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    try:
+        config = AutoConfig.from_pretrained(cfg.model.name, revision=cfg.model.revision)
+        with torch.device("meta"):
+            model = AutoModelForCausalLM.from_config(config)
+    except Exception as exc:  # the summary is still written, without the FLOP figures
+        warnings.warn(f"could not count the model's parameters: {exc}")
+        return None
+    return sum(p.numel() for p in model.parameters())
 
 
 def make_source(cfg):
@@ -212,7 +231,7 @@ def _save_final(trainer, path: Path) -> None:
     model.save_pretrained(path)
 
 
-async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None) -> dict:
+async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=None) -> dict:
     source = make_source(cfg)
     tasks = train_tasks(cfg, source)
     seed = cfg.tasks.problem_seed if cfg.tasks.problem_seed is not None else cfg.run.seed
@@ -220,7 +239,8 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None) -> dict
 
     def make_sampler(selector=None):
         return TrainSampler(source, tasks, cfg.tasks.languages, cfg.tasks.items_per_task, seed,
-                            cfg.tasks.held_out_tasks, selector=selector)
+                            cfg.tasks.held_out_tasks, selector=selector,
+                            difficulty=cfg.tasks.difficulty)
 
     sampler = make_sampler(selector)
     sets = eval_sets(cfg, source, tasks)
@@ -267,12 +287,16 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None) -> dict
             records.append({**_step_record(cfg, step, result, len(scheduler.queue)),
                             **counters(), **metrics})
             _append(steps_path, records[-1:])
+            if log:
+                log.step(records[-1])
             if step == cfg.run.steps and cfg.mode == "carryover":
                 await scheduler.drain()
             if step % cfg.eval.every_steps == 0 or step == cfg.run.steps:
                 rows = await evaluate(cfg, engine, pool, sets, step)
                 _append(eval_path, [{**r, "rerun": False} for r in rows])
                 evals[step] = split_means(rows)
+                if log:
+                    log.eval(step, evals[step])
             if step % cfg.cluster.checkpoint_every_steps == 0:
                 save_checkpoint(run_dir, step, {
                     "step": step, "trainer": trainer.state_dict(),
@@ -318,17 +342,23 @@ def train(cfg, resume=None) -> Path:
             old.unlink()
     (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg.model_dump(), sort_keys=False),
                                          encoding="utf-8")
+    log = WandbLogger(cfg, run_dir) if cfg.logging.wandb else None
     nvml = NvmlSampler(run_dir / "gpu.jsonl")
     nvml.start(elapsed)
     try:
-        out = asyncio.run(_train(cfg, run_dir, t_start, saved))
+        out = asyncio.run(_train(cfg, run_dir, t_start, saved, log))
+    except BaseException:
+        if log:
+            log.finish()
+        raise
     finally:
         samples = nvml.stop()
     wall = time.monotonic() - t_start
     n_gpus = out.pop("n_gpus") if torch.cuda.is_available() else 0
     seeds = eval_seeds(cfg.eval.seeds_per_task)
-    write_json(run_dir / "summary.json", {
-        **run_summary(out.pop("metrics"), n_gpus, wall),
+    summary = {
+        **run_summary(out.pop("metrics"), n_gpus, wall, count_params(cfg),
+                      cfg.model.lora.enabled, cfg.logging.gpu_peak_tflops),
         **out,
         "seeds": {"run": cfg.run.seed, "problems": out["problem_seed"],
                   "eval_first": seeds[0] if seeds else None,
@@ -337,5 +367,8 @@ def train(cfg, resume=None) -> Path:
         "nvml_unavailable": nvml.unavailable,
         **nvml_summary(samples),
         "config": cfg.model_dump(),
-    })
+    }
+    write_json(run_dir / "summary.json", summary)
+    if log:
+        log.finish({k: v for k, v in summary.items() if k != "config"})
     return run_dir

@@ -1,5 +1,5 @@
-"""Starts one worker per GPU (locally, over SSH or under Slurm) and hides them behind the
-Engine and Trainer interfaces the controller uses on one GPU.
+"""Starts one worker per GPU (locally, over SSH or under Slurm, or waits for workers another tool
+starts) and hides them behind the Engine and Trainer interfaces the controller uses on one GPU.
 
 The controller machine must be one of the machines that run workers: its workers get the first
 ranks, and rank 0 writes the saved model.
@@ -90,7 +90,8 @@ class Processes:
                                 stdin=subprocess.PIPE if stdin_token else subprocess.DEVNULL)
         self.running.append((label, proc))
         if stdin_token:
-            proc.stdin.write(token + "\n")
+            # bytes: a text pipe on Windows writes "\r\n", and the remote `read` keeps the "\r"
+            proc.stdin.buffer.write(token.encode() + b"\n")
             proc.stdin.close()
 
     def poll(self) -> str | None:
@@ -353,6 +354,12 @@ def _start(cfg, workers: int | None):
                     procs.start(f"ssh to {host} for gpu {i}", argv, token, stdin_token=True)
 
         return f"*:{c.controller_port}", sum(counts), start
+    if c.launcher == "external":  # another tool (Modal, Kubernetes, by hand) starts them
+        if not c.workers or c.workers < 1:
+            raise ValueError("cluster.launcher external needs cluster.workers")
+        if not os.environ.get("TURBO_RL_TOKEN"):
+            raise ValueError("cluster.launcher external needs the run token in TURBO_RL_TOKEN")
+        return f"*:{c.controller_port}", c.workers, lambda procs, port, token: None
     nodes = subprocess.run(["scontrol", "show", "hostnames", os.environ["SLURM_JOB_NODELIST"]],
                            capture_output=True, text=True, check=True).stdout.split()
     gpus = torch.cuda.device_count()
@@ -368,7 +375,9 @@ def make_cluster(cfg, tokenizer=None, workers: int | None = None):
     """(ClusterEngine, ClusterTrainer). `workers` overrides the local GPU count. The tokenizer
     is not used: each worker loads its own."""
     bind, world, start = _start(cfg, workers)
-    token, procs = secrets.token_hex(32), Processes()
+    external = cfg.cluster.launcher == "external"
+    token = os.environ["TURBO_RL_TOKEN"] if external else secrets.token_hex(32)
+    procs = Processes()
     hub = Hub(bind, token, world, procs.poll)
     cluster = Cluster(hub, procs, Path(cfg.run.output_dir) / cfg.run.name)
     try:

@@ -299,6 +299,30 @@ def test_carryover_trains_while_decoding_and_requeues_stale_groups():
     assert all(len(v) <= 2 for v in engine.log)  # never more than two weight versions
 
 
+def test_carryover_drain_serves_one_version_at_a_time():
+    engine = FakeEngine(lambda p: 40 if p.seed == 0 else 2 + p.seed % 3, 24)
+    versions = []
+    generate = engine.generate
+
+    async def spy(problem, *args, **kw):
+        versions.append(engine.version)
+        return await generate(problem, *args, **kw)
+
+    engine.generate = spy
+    cfg = _cfg("carryover", over_request=1.5)
+    cfg.train.carryover_drain = True
+    steps = 6
+    out, _, state = _run(cfg, engine, FakeTrainer(), steps, cost={"step": 1})
+    assert [r.version for r in out] == list(range(steps))
+    assert all(len(v) == 1 for v in engine.log)  # the old weights are gone before the new load
+    assert sum(r.stale_groups for r in out) == 0
+    assert all(r.version - x.version in (0, 1) for r in out for g in r.groups for x in g)
+    trained = [s for r in out for s in _seeds(r)]
+    assert 0 in trained  # the long group is waited for, not cancelled
+    seen = trained + [p["seed"] for p in state["queue"]]
+    assert len(set(seen)) == len(seen)
+
+
 def test_carryover_refills_during_the_update():
     engine = FakeEngine(lambda p: 1 + p.seed % 4, 24)
     launches = []

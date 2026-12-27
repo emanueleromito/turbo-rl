@@ -1,6 +1,9 @@
 """Training runs end to end on CPU: tiny model, JSONL tasks, hf backend."""
 
+import importlib.machinery
 import json
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -67,12 +70,13 @@ def test_pilot_configs():
         check_implemented(load_config(ROOT / "configs" / f"pilot_{name}.yaml"))
 
 
-def test_bad_settings_fail_at_start(tmp_path):
+def test_bad_settings_fail_at_start(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "wandb", None)  # as if it were not installed
     path = tmp_path / "x.yaml"
     path.write_text(yaml.safe_dump({"run": {"output_dir": str(tmp_path)},
                                     "logging": {"wandb": True}}), encoding="utf-8")
     res = runner.invoke(app, ["train", str(path)])
-    assert res.exit_code == 2 and "wandb is not implemented" in res.output
+    assert isinstance(res.exception, ModuleNotFoundError) and "pip install" in str(res.exception)
     assert not (tmp_path / "example").exists()
     with pytest.raises(ValueError, match="carryover needs model.lora"):
         check_implemented(Config(mode="carryover"))
@@ -107,6 +111,7 @@ def test_train_eval_report(tmp_path, model_dir):
     assert sum(r["n"] for r in evals if r["step"] == 3) == 3 * 2 * 2  # tasks x langs x seeds
     s = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert s["steps"] == 3 and s["seeds"]["eval_first"] == 1_000_000_000
+    assert isinstance(s["model_params"], int) and s["model_params"] > 0  # counted on meta
     assert set(s["eval_accuracy"]["3"]) == {"train_tasks", "held_out"}
     assert (run / "final" / "config.json").exists()
 
@@ -120,6 +125,45 @@ def test_train_eval_report(tmp_path, model_dir):
     assert res.exit_code == 0, res.output
     header, row = res.output.strip().splitlines()[-2:]
     assert header.startswith("run\t") and row.startswith("smoke\t")
+
+
+class _FakeRun:
+    def __init__(self, calls, **kwargs):
+        self.calls, self.summary = calls, {}
+        calls.append(("init", kwargs))
+
+    def log(self, data, step):
+        self.calls.append(("log", step, data))
+
+    def finish(self):
+        self.calls.append(("finish", dict(self.summary)))
+
+
+def test_wandb_mirrors_the_records(tmp_path, model_dir, monkeypatch):
+    calls = []
+    fake = types.ModuleType("wandb")
+    fake.__spec__ = importlib.machinery.ModuleSpec("wandb", None)
+    fake.init = lambda **kw: _FakeRun(calls, **kw)
+    monkeypatch.setitem(sys.modules, "wandb", fake)
+    path = _edit(_config(tmp_path, model_dir), "wb", run={"steps": 2, "save_final": False},
+                 logging={"wandb": True, "wandb_mode": "offline"})
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "wb"
+    init = calls[0][1]
+    assert init["mode"] == "offline" and init["name"] == "wb" and init["resume"] == "allow"
+    assert init["id"] == (run / "wandb_id.txt").read_text(encoding="utf-8")
+    logs = [c for c in calls if c[0] == "log"]
+    steps = _lines(run / "steps.jsonl")
+    step_logs = [c for c in logs if "reward_mean" in c[2]]
+    assert [c[1] for c in step_logs] == [1, 2]
+    for (_, _, data), rec in zip(step_logs, steps):
+        assert data["reward_mean"] == rec["reward_mean"] and "prompts" not in data
+        assert data["agreement_gap"] == rec["agreement_gap"]
+        assert data["shares_pct/0/train"] == rec["shares_pct"]["0"]["train"]
+    evals = [c for c in logs if any(k.startswith("eval/") for k in c[2])]
+    assert [c[1] for c in evals] == [2] and set(evals[0][2]) == {"eval/train_tasks",
+                                                                 "eval/held_out"}
+    assert calls[-1][0] == "finish" and calls[-1][1]["steps"] == 2
 
 
 def test_save_final_off(tmp_path, model_dir):
@@ -158,6 +202,17 @@ def test_carryover_end_to_end(tmp_path, model_dir):
     run = tmp_path / "runs" / "carry"
     assert _weights(run).keys() == load_file(model_dir / "model.safetensors").keys()
     assert runner.invoke(app, ["eval", str(run)], catch_exceptions=False).exit_code == 0
+
+
+def test_carryover_full_finetune_with_drain(tmp_path, model_dir):
+    path = _edit(_config(tmp_path, model_dir), "drain", mode="carryover", run={"steps": 3},
+                 rollout={"over_request": 1.5}, train={"carryover_drain": True})
+    check_implemented(load_config(path))
+    res = runner.invoke(app, ["train", str(path)], catch_exceptions=False)
+    assert res.exit_code == 0
+    steps = _lines(tmp_path / "runs" / "drain" / "steps.jsonl")
+    assert [s["weight_version"] for s in steps] == [0, 1, 2]
+    assert all(s["agreement_gap"] is None or s["agreement_gap"] >= 0 for s in steps)
 
 
 @pytest.mark.parametrize("lora", [False, True])

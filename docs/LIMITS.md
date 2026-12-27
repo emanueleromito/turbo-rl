@@ -2,28 +2,56 @@
 
 When answers are short and the engine's slots are already mostly full, over-request and tail fill
 have little idle time to win back. The literature finds the same thing under light load. On small
-models, where training takes about as long as generation, the gain is small.
+models, where training takes about as long as generation, the gain is small. There is no fix for
+this: there is simply less waiting to remove. `rollout.over_request: 1.0` and
+`train.tail_fill: false` turn both off.
+
+Straggler stopping, when turned on, cuts off up to 5% of the engine's slots per step, and the
+answers it cuts are the long ones, so it leans training towards short answers. The same holds for
+`drop_truncated`, which leaves answers that hit the token limit out of the loss. Both are counted
+in `steps.jsonl` (`stopped_answers`, `truncated_share`); if they grow, raise
+`rollout.max_new_tokens` or leave straggler stopping off, as it is by default.
 
 The model has to fit on one GPU beside its trainer rank. Larger models would need tensor-parallel
 inference and sharded training, which aren't built. If memory is tight, lower
 `rollout.engine_memory_fraction` first and switch to LoRA second.
 
-Carry-over mode requires LoRA, and it trains on data that can be up to `max_version_lag` weight
-versions old. Serving two adapters at once may slow the engine down.
+Carry-over mode trains on data that can be up to `max_version_lag` weight versions old. With LoRA,
+two adapters are served at once while the old answers finish, which may slow the engine down.
+`train.carryover_drain` avoids both problems at a cost: the engine finishes the old answers
+before it loads the new weights, so it serves one version at a time and full fine-tuning works,
+but it idles while the last answers finish. `tests/test_gpu.py` measures the two-adapter slowdown
+and says whether draining is worth it.
 
 The engine and the trainer can disagree on log-probabilities. The agreement check stops the run
-when the gap is above 0.02 nats, and bf16 on Qwen3-0.6B has been seen to exceed it; fp16 is the
-way around that.
+when the gap is above `check.agreement_max_gap` (0.02 nats), and bf16 on Qwen3-0.6B has been seen
+to exceed it. The trainer already computes log-probs in float32; what is left is bf16 rounding in
+the two forward passes, which code can't remove. Use fp16 (`model.dtype`), or raise the threshold
+knowingly.
 
 A lost worker stops the whole run, and there is no recovery short of restarting with `--resume`
-from the last checkpoint (written every 50 steps by default). With full fine-tuning across
-machines, gradient exchange depends on network speed, so LoRA is the better choice on slow links.
+from the last checkpoint (every `cluster.checkpoint_every_steps`, 50 by default). Nothing restarts
+lost workers on its own. With full fine-tuning across machines, gradient exchange depends on
+network speed, so LoRA is the better choice on slow links; that is the nature of exchanging full
+gradients and can't be fixed here.
+
+The two-machine path has been tested on one machine only (workers over loopback, with fake `ssh`,
+`srun` and `scontrol`). The Modal arm for two real machines is written but has not run.
 
 vLLM is pinned and only installed on Linux. Its in-process engine and LoRA APIs change between
-versions, so upgrading it needs care.
+versions. `engine/vllm_compat.py` names every internal path the engine uses, checks them when the
+engine starts and refuses other vLLM versions unless `TURBO_RL_VLLM_ANY_VERSION=1`, so an upgrade
+fails at start with the path that moved, not in the middle of a run.
 
-NVML utilisation only shows that a kernel was running, not that it did useful work. The CPU tests
-don't use vLLM, so anything specific to vLLM sampling is only caught by the GPU tests.
+NVML utilisation only shows that a kernel was running, not that it did useful work.
+`summary.json` also gives trained tokens per second per GPU and, from the parameter count, a lower
+bound on model FLOP/s; with `logging.gpu_peak_tflops` set it gives MFU. These count 2N FLOPs per
+token for generation and 6N for training (4N with LoRA), and leave out attention.
+
+The CPU tests don't use vLLM, so anything specific to vLLM sampling, speculative decoding or
+adapter serving is only caught by the GPU tests. Speculative decoding uses vLLM's n-gram drafter,
+which only looks at the request's own text.
 
 Tasks from `rlvr-taskgen` carry that repository's limits; most of its non-English wording hasn't
-been reviewed by native speakers (see its `docs/LIMITS.md`).
+been reviewed by native speakers (see its `docs/LIMITS.md`). Some difficulty levels fail to
+generate for a few tasks; `scripts/check_difficulty.py` lists them.

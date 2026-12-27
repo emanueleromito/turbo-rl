@@ -40,6 +40,11 @@ def eval_seeds(n: int) -> list[int]:
     return [EVAL_SEED_START + k for k in range(n)]
 
 
+def difficulty_of(difficulty: int | dict[str, int], task: str) -> int:
+    """A task's difficulty: one for all tasks, or per task (tasks not named get 0)."""
+    return difficulty.get(task, 0) if isinstance(difficulty, dict) else difficulty
+
+
 def task_languages(source: TaskSource, task: str, languages: list[str]) -> list[str]:
     """The configured languages the task has, sorted; `[all]` means every one it has."""
     have = source.languages(task)
@@ -57,6 +62,9 @@ class TrainSampler:
     sorted order, round-robin over i with an offset of the task's position. The (task, seed,
     difficulty) sequence depends on `seed`, `tasks` and `items` only, never on the languages.
 
+    `difficulty` is one for every task or a dict per task (see `difficulty_of`). One problem per
+    task is built at start, so a difficulty the source cannot build fails before the run.
+
     With a `selector`, each problem of that order is kept with its bucket's weight as probability
     and passed over otherwise. The draw depends on `seed` and the position only, so the position
     is the whole state (the selector saves its own). `iter()` starts from the beginning, or from
@@ -64,13 +72,18 @@ class TrainSampler:
     """
 
     def __init__(self, source: TaskSource, tasks: list[str], languages: list[str],
-                 items: int, seed: int, held_out: list[str], selector=None) -> None:
+                 items: int, seed: int, held_out: list[str], selector=None,
+                 difficulty: int | dict[str, int] = 0) -> None:
         for t in tasks:
             check_train(t, seed, held_out)
         self.source, self.tasks, self.items, self.seed = source, tasks, items, seed
         self.held_out, self.selector = held_out, selector
         self._start = self._position = 0
         self.langs = {t: task_languages(source, t, languages) for t in tasks}
+        self.difficulty = {t: difficulty_of(difficulty, t) for t in tasks}
+        for t, d in self.difficulty.items():
+            if d:
+                source.build(t, seed, self.langs[t][0], d)
 
     def state_dict(self) -> dict:
         return {"position": self._position}
@@ -102,7 +115,8 @@ class TrainSampler:
                 ls = self.langs[t]
                 lang = ls[(g + self.tasks.index(t)) % len(ls)]
                 position = e * size + k
-                if self._keep(position, (t, 0, lang)):
+                d = self.difficulty[t]
+                if self._keep(position, (t, d, lang)):
                     self._position = position + 1
-                    yield self.source.build(t, seed, lang, 0)
+                    yield self.source.build(t, seed, lang, d)
             e, skip = e + 1, 0

@@ -1,6 +1,7 @@
 """The training problems are the pilot's: `arm_rows("multi", DEFAULT_TASKS, 240, 42)` in
 rlvr-taskgen, same tasks, seeds, languages, system and user prompts, in the same order.
-Needs rlvr-taskgen checked out next to turbo-rl and installed; skipped otherwise."""
+Needs rlvr-taskgen installed and checked out next to turbo-rl (or at $TURBO_RL_TASKGEN_DIR);
+skipped otherwise."""
 
 import itertools
 import sys
@@ -8,14 +9,16 @@ from pathlib import Path
 
 import pytest
 
-CODE = Path(__file__).resolve().parents[2] / "rlvr-taskgen/experiments/multilingual-rl/code"
+from conftest import taskgen_dir
+
+CODE = (taskgen_dir() or Path("rlvr-taskgen")) / "experiments/multilingual-rl/code"
 
 
 @pytest.fixture(scope="module")
 def pilot():
     pytest.importorskip("rlvr_taskgen_env")
     if not (CODE / "train_grpo.py").exists():
-        pytest.skip("rlvr-taskgen checkout not found next to turbo-rl")
+        pytest.skip("rlvr-taskgen checkout not found (set TURBO_RL_TASKGEN_DIR)")
     sys.dont_write_bytecode = True  # never write into the rlvr-taskgen tree
     sys.path.insert(0, str(CODE))
     try:

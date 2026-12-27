@@ -49,6 +49,18 @@ def test_run_summary():
     s = run_summary(_recorder().step_metrics(), n_gpus=2, wall_clock_s=3600)
     assert s["gpu_hours"] == 2.0
     assert sum(s["gpu_time_split_pct"].values()) == pytest.approx(100.0)
+    assert s["tokens_per_s_per_gpu"] == pytest.approx(5.0)  # 10 tokens/s over two GPUs
+    assert s["model_tflops_per_s_per_gpu"] is None and s["mfu"] is None
+
+
+def test_run_summary_flops_and_mfu():
+    from turbo_rl.profiler.summary import flops_per_token
+
+    assert flops_per_token(10, lora=False) == 80 and flops_per_token(10, lora=True) == 60
+    s = run_summary(_recorder().step_metrics(), n_gpus=2, wall_clock_s=3600,
+                    n_params=10**12, lora=False, peak_tflops=100.0)
+    assert s["model_tflops_per_s_per_gpu"] == pytest.approx(5.0 * 8)
+    assert s["mfu"] == pytest.approx(0.4)
 
 
 def test_nvml_sampler_with_fake(tmp_path):

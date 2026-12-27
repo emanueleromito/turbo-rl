@@ -52,8 +52,14 @@ off, up to 5% of the engine's slots per step, as in TailRoll. A stopped answer's
 after its last token. Answers that hit the token limit are left out of the loss by the
 `drop_truncated` guard.
 
-There is one engine per GPU. Moving requests between engines mid-decode and speculative decoding
-are not implemented.
+There is one engine per GPU. Moving requests between engines mid-decode is not implemented.
+`rollout.speculative_ngram_tokens` turns on vLLM's n-gram speculative decoding, which drafts
+tokens from earlier text of the same request; drafts from other answers are not built.
+
+The vLLM engine uses vLLM's internal APIs, and every internal path it touches is listed in
+`engine/vllm_compat.py`. When the engine starts, that module checks the vLLM version against the
+pinned one and that each path still exists, and stops with the path that moved
+(`TURBO_RL_VLLM_ANY_VERSION=1` skips the version check).
 
 ## GPU scheduling
 
@@ -62,7 +68,7 @@ The trainer ranks form one PyTorch DDP job over NCCL. Strict mode is the default
 |  | Strict | Carry-over |
 |---|---|---|
 | Data | Fully on-policy | Up to `max_version_lag` weight versions old |
-| Fine-tuning | Full or LoRA | LoRA only |
+| Fine-tuning | Full or LoRA | LoRA, or full with `train.carryover_drain` |
 | Requests in flight | 1.25 times what the step needs | 1.5 times |
 | When a step closes | Slow prompts go to the long queue | Running answers keep decoding |
 | Generation during the update | Paused | Continues |
@@ -81,6 +87,12 @@ are scored the trainer updates while the engines keep decoding. The new adapter 
 the old one and running answers finish on the old one. A group older than `max_version_lag` is
 dropped and its prompt goes back in the queue.
 
+With `train.carryover_drain` the engine instead stops taking new requests at a weight update,
+finishes the answers already running, and only then loads the new weights. One version is served
+at a time, so it also works with full fine-tuning, at the cost of the engine idling while the last
+answers finish. `tests/test_gpu.py` measures how much a second adapter slows the engine and
+recommends draining above a 15% slowdown.
+
 Each engine may use `rollout.engine_memory_fraction` of GPU memory (0.45 by default), and the
 trainer rank gets the rest. There is no separate orchestrator: rank 0 also runs the controller.
 
@@ -97,7 +109,9 @@ GPU generated; the controller only moves answers around to even out the counts. 
 the step counter and the weight version all live in the controller.
 
 `cluster.launcher` can be `local` (the default), `ssh` (a hosts file, passwordless SSH, and the
-same package and model path on every machine) or `slurm` (via `srun`). A lost worker stops the
+same package and model path on every machine), `slurm` (via `srun`) or `external`: then the
+controller starts no workers and waits for `cluster.workers` of them, started by another tool
+(Modal, Kubernetes, by hand) with `turbo-rl worker` and the same `TURBO_RL_TOKEN`. A lost worker stops the
 run. A checkpoint with weights, optimizer, queues, random state and step is written every
 `cluster.checkpoint_every_steps` steps, and `turbo-rl train <config> --resume <run_dir>` picks up
 from it. Each worker profiles locally; the controller merges the logs after correcting timestamps
@@ -140,7 +154,9 @@ logged with every run.
 A task name, a seed and a language fully determine a problem. Two task sources exist
 (`tasks.source`): `rlvr_taskgen`, which wraps the rlvr-taskgen package, and `jsonl`, which reads a
 fixed file and scores by exact match after stripping whitespace (the format is described in
-`tasks/jsonl.py`).
+`tasks/jsonl.py`). `tasks.difficulty`, one value or one per task, picks the rlvr-taskgen
+difficulty: 0 is the task's default and k is level k - 1 of its curriculum.
+`scripts/check_difficulty.py` lists the levels that fail to generate.
 
 Training seeds run from 0 to 999,999,999 and evaluation seeds start at 1,000,000,000; the training
 sampler raises if it is handed an evaluation seed. Tasks listed in `tasks.held_out_tasks` are never
@@ -190,6 +206,11 @@ useful work.
 | Lagged-token share | Share of trained tokens that came from an older weight version |
 | Engine-trainer gap | Mean absolute log-probability difference, in nats |
 | GPU-hours | GPUs times wall-clock hours, start-up included |
+| Trained tokens per second per GPU | In `summary.json` |
+| Model FLOP/s and MFU | 2N FLOPs per generated token and 6N per trained token (4N with LoRA), N the parameter count, attention left out, so a lower bound; MFU needs `logging.gpu_peak_tflops` |
+
+With `logging.wandb: true` the step and evaluation logs are also sent to Weights & Biases; a
+resumed run continues the same W&B run.
 
 `turbo-rl profile -- <command>` wraps any other command, a TRL run for example, with the same NVML
 sampler and wall clock, so baselines are measured with the same instrument.

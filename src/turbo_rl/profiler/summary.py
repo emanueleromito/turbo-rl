@@ -79,8 +79,19 @@ def write_json(path: str | Path, data: dict) -> None:
     Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def run_summary(step_metrics: list[dict], n_gpus: int, wall_clock_s: float) -> dict:
-    """Summary for a turbo-rl run, from EventRecorder.step_metrics(). GPU-hours include start-up."""
+def flops_per_token(n_params: int, lora: bool) -> int:
+    """Model FLOPs per trained token: 2N to generate it, then 6N to train on it, or 4N under LoRA
+    (no weight gradients for the frozen base). Attention, recomputation and the extra forward
+    passes (old log-probabilities, the agreement check) are left out, so this is a lower bound."""
+    return (2 + (4 if lora else 6)) * n_params
+
+
+def run_summary(step_metrics: list[dict], n_gpus: int, wall_clock_s: float,
+                n_params: int | None = None, lora: bool = False,
+                peak_tflops: float | None = None) -> dict:
+    """Summary for a turbo-rl run, from EventRecorder.step_metrics(). GPU-hours include start-up.
+    Tokens are those of the trained answers; answers cut or dropped by the scheduler don't count.
+    `peak_tflops`: one GPU's dense peak for the run's dtype, from its datasheet, for the MFU."""
     n = len(step_metrics)
     total_time = sum(m["step_time_s"] for m in step_metrics)
     totals = {k: 0.0 for k in ("generate", "train", "sync", "idle")}
@@ -91,6 +102,9 @@ def run_summary(step_metrics: list[dict], n_gpus: int, wall_clock_s: float) -> d
     denom = total_time * max(len(step_metrics[0]["shares_pct"]), 1) if n else 0
     fills = [m["slot_fill"] for m in step_metrics if m["slot_fill"] is not None]
     bubbles = [m["bubble_ratio"] for m in step_metrics if m["bubble_ratio"] is not None]
+    tok_s = sum(m["tokens"] for m in step_metrics) / total_time if total_time else None
+    per_gpu = tok_s / n_gpus if tok_s is not None and n_gpus else None
+    tflops = per_gpu * flops_per_token(n_params, lora) / 1e12 if per_gpu and n_params else None
     return {
         "source": "turbo_rl",
         "steps": n,
@@ -100,6 +114,10 @@ def run_summary(step_metrics: list[dict], n_gpus: int, wall_clock_s: float) -> d
         "gpu_time_split_pct": {k: v / denom for k, v in totals.items()} if denom else None,
         "slot_fill_mean": sum(fills) / len(fills) if fills else None,
         "bubble_ratio_mean": sum(bubbles) / len(bubbles) if bubbles else None,
-        "tokens_per_s": sum(m["tokens"] for m in step_metrics) / total_time if total_time else None,
+        "tokens_per_s": tok_s,
+        "tokens_per_s_per_gpu": per_gpu,
+        "model_params": n_params,
+        "model_tflops_per_s_per_gpu": tflops,
+        "mfu": tflops / peak_tflops if tflops is not None and peak_tflops else None,
         "package_versions": package_versions(),
     }

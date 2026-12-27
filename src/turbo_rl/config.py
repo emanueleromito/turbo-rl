@@ -45,6 +45,8 @@ class RolloutConfig(_Model):
     long_queue: bool = True
     straggler_stop: bool = False
     engine_memory_fraction: float = 0.45
+    # vLLM only: draft this many tokens by n-gram lookup in the request's own text; 0 = off
+    speculative_ngram_tokens: int = 0
 
 
 class TrainConfig(_Model):
@@ -52,6 +54,9 @@ class TrainConfig(_Model):
     clip_epsilon: float = 0.2
     tail_fill: bool = True
     max_version_lag: int = 1  # used in carryover mode only
+    # carryover only: let the running answers finish on the old adapter before the new one
+    # loads, so one adapter serves at a time (for when two adapters slow the engine)
+    carryover_drain: bool = False
     is_weight_cap: float = 2.0
     warmup_steps: int = 0  # linear warm-up, then constant
     micro_batch: int | None = None  # completions per forward; None = the whole step
@@ -68,6 +73,8 @@ class TasksConfig(_Model):
     items_per_task: int = 1000  # problems per task per pass over the training set
     problem_seed: int | None = None  # None = run.seed
     min_level: int = 2  # rlvr_taskgen: lowest template review level used
+    # one for all tasks or {task: d}; rlvr_taskgen: 0 = default config, k = curriculum level k-1
+    difficulty: int | dict[str, int] = 0
     path: str | None = None  # jsonl: the training file
     matched: bool = False
     selector: Literal["off", "adaptive"] = "off"
@@ -102,12 +109,19 @@ class CheckConfig(_Model):
 
 
 class LoggingConfig(_Model):
-    wandb: bool = False
+    wandb: bool = False  # mirror steps.jsonl and eval.jsonl to W&B
+    wandb_project: str = "turbo-rl"
+    wandb_entity: str | None = None
+    wandb_mode: Literal["online", "offline"] = "online"
+    # one GPU's dense peak TFLOP/s for model.dtype, from its datasheet: summary.json then has `mfu`
+    gpu_peak_tflops: float | None = None
 
 
 class ClusterConfig(_Model):
-    launcher: Literal["local", "ssh", "slurm"] = "local"
+    # external: start no workers; `workers` of them connect with the token in TURBO_RL_TOKEN
+    launcher: Literal["local", "ssh", "slurm", "external"] = "local"
     hosts_file: str | None = None
+    workers: int | None = None  # external only: how many workers to wait for
     controller_port: int = 5555
     checkpoint_every_steps: int = 50
 

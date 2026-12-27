@@ -396,3 +396,144 @@ def test_train_and_resume_through_the_controller(tmp_path, model_dir, monkeypatc
     assert len(clusters) == 4
     pids = [p.info["pid"] for engine, _ in clusters for p in engine.hub.peers]
     assert len(pids) == 8 and not any(_alive(p) for p in pids)
+
+
+# -- launchers with fake ssh and Slurm tools ---------------------------------------------------
+
+def _bash():
+    """A working bash, or None (on Windows `bash.exe` may be a WSL stub without a distro)."""
+    import shutil
+
+    path = shutil.which("bash")
+    try:
+        ok = path and subprocess.run([path, "-c", "echo ok"], capture_output=True, text=True,
+                                     timeout=30).stdout.strip() == "ok"
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    return path if ok else None
+
+
+needs_bash = pytest.mark.skipif(_bash() is None, reason="needs bash")
+
+
+def test_gpu_count_reads_nvidia_smi(monkeypatch):
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        out = "0\n1\n" if argv[3] == "two" else ""
+        return subprocess.CompletedProcess(argv, 0 if out else 255, out, "no route")
+
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    assert launcher.gpu_count("two") == 2
+    assert calls[0][:4] == ["ssh", "-o", "BatchMode=yes", "two"] and "nvidia-smi" in calls[0]
+    with pytest.raises(RuntimeError, match="no GPU found on down: no route"):
+        launcher.gpu_count("down")
+
+
+@needs_bash
+def test_real_ssh_command_through_a_fake_ssh(tmp_path, model_dir, monkeypatch):
+    """The remote shell line `ssh_command` builds, run by bash as sshd would run it: the token
+    must arrive whole through stdin (no "\\r" from a Windows pipe) and the worker must start."""
+    hosts = tmp_path / "hosts"
+    hosts.write_text("127.0.0.1\nlocalhost\n")
+    bash, real, seen = _bash(), launcher.ssh_command, []
+
+    def fake_ssh(host, argv):
+        cmd = real(host, argv)
+        assert cmd[:4] == ["ssh", "-o", "BatchMode=yes", host]
+        seen.append(host)
+        return [bash, "-c", cmd[4]]  # what sshd does with the remote command
+
+    monkeypatch.setattr(launcher, "ssh_command", fake_ssh)
+    monkeypatch.setattr(launcher, "gpu_count", lambda host: 1)
+    cfg = _config(tmp_path, model_dir, launcher="ssh", hosts_file=str(hosts),
+                  controller_port=launcher_port())
+    engine, trainer = make_cluster(cfg)
+    try:
+        assert engine.max_slots == 8 and seen == ["127.0.0.1", "localhost"]
+        _run_steps(engine, trainer, 1)
+    finally:
+        engine.close()
+
+
+FAKE_SRUN = '''
+import os, subprocess, sys
+args = sys.argv[1:]
+opts = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
+assert args[-3:-1] == ["bash", "-c"] and opts["export"] == "ALL", args
+nodes, per_node = int(opts["nodes"]), int(opts["ntasks-per-node"])
+assert int(opts["ntasks"]) == nodes * per_node
+procs = []
+for node in range(nodes):
+    for local in range(per_node):
+        env = {**os.environ, "SLURM_LOCALID": str(local), "SLURM_NODEID": str(node),
+               "SLURM_PROCID": str(node * per_node + local)}
+        procs.append(subprocess.Popen([os.environ["FAKE_BASH"], "-c", args[-1]], env=env))
+sys.exit(max(p.wait() for p in procs))
+'''
+
+
+@needs_bash
+def test_slurm_launcher_with_fake_scontrol_and_srun(tmp_path, model_dir, monkeypatch):
+    """The Slurm path: node list from `scontrol`, GPUs per node from torch, one `srun` that
+    starts a task per GPU with the token in the exported environment."""
+    script = tmp_path / "fake_srun.py"
+    script.write_text(FAKE_SRUN)
+    real_run, real_srun = subprocess.run, launcher.srun_command
+    asked = []
+
+    def run(argv, **kw):
+        if argv[0] != "scontrol":
+            return real_run(argv, **kw)
+        asked.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "127.0.0.1\nlocalhost\n", "")
+
+    def srun(address, nodes, gpus):
+        cmd = real_srun(address, nodes, gpus)
+        assert cmd[0] == "srun"
+        return [sys.executable, str(script), *cmd[1:]]
+
+    monkeypatch.setenv("SLURM_JOB_NODELIST", "node[1-2]")
+    monkeypatch.setenv("FAKE_BASH", _bash())
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    monkeypatch.setattr(launcher, "srun_command", srun)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    cfg = _config(tmp_path, model_dir, launcher="slurm", controller_port=launcher_port())
+    engine, trainer = make_cluster(cfg)
+    try:
+        assert asked == [["scontrol", "show", "hostnames", "node[1-2]"]]
+        assert engine.world == 2 and len(engine.cluster.procs.running) == 1
+        _run_steps(engine, trainer, 1)
+    finally:
+        engine.close()
+
+
+def test_external_launcher_waits_for_workers_started_elsewhere(tmp_path, model_dir, monkeypatch):
+    """`launcher: external`: the controller starts nothing; two workers started here, as Modal or
+    Kubernetes would start them, connect with the shared token."""
+    port = launcher_port()
+    cfg = _config(tmp_path, model_dir, launcher="external", controller_port=port)
+    with pytest.raises(ValueError, match="cluster.workers"):
+        make_cluster(cfg)
+    cfg.cluster.workers = 2
+    monkeypatch.delenv("TURBO_RL_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="TURBO_RL_TOKEN"):
+        make_cluster(cfg)
+    monkeypatch.setenv("TURBO_RL_TOKEN", "shared-secret")
+    env = {**os.environ, "TURBO_RL_TOKEN": "shared-secret"}
+    workers = [subprocess.Popen(launcher.worker_command(f"127.0.0.1:{port}", i), env=env,
+                                stdin=subprocess.DEVNULL) for i in range(2)]
+    try:
+        engine, trainer = make_cluster(cfg)
+        try:
+            assert engine.world == 2 and engine.cluster.procs.running == []
+            _run_steps(engine, trainer, 1)
+        finally:
+            engine.close()
+        for w in workers:
+            assert w.wait(60) == 0  # told to stop by the controller
+    finally:
+        for w in workers:
+            if w.poll() is None:
+                w.kill()

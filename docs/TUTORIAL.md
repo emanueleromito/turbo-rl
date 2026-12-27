@@ -67,7 +67,9 @@ runs the evaluation again on the saved model and appends the rows to `eval.jsonl
 away. `mode: carryover` keeps the unfinished answers and lets them finish in the next step, so less
 generation is wasted, at the price of training on answers that are up to `train.max_version_lag`
 weight versions old. Each answer is still generated with a single set of weights. Start with
-strict, and switch to carry-over when the step time is dominated by a few long answers.
+strict, and switch to carry-over when the step time is dominated by a few long answers. With LoRA
+the old and new adapters are served side by side; `train.carryover_drain: true` serves one version
+at a time instead, which full fine-tuning needs.
 
 Groups where every answer got the same reward carry no learning signal and are skipped
 (`train.train_zero_advantage: true` trains on them anyway, which only costs time). If most
@@ -116,6 +118,11 @@ Each host needs passwordless SSH, the repository installed at the same path with
 and a route back to the launching machine on `controller_port`. Under Slurm, set
 `cluster.launcher: slurm` and run `turbo-rl train` inside the allocation, from a batch script; it
 starts the workers itself with `srun`, one per GPU on every node.
+
+When another tool starts the machines (Modal, Kubernetes), set `cluster.launcher: external` and
+`cluster.workers` to the total number of GPUs, put the same secret in `TURBO_RL_TOKEN` on every
+machine, run `turbo-rl train` on one of them and `turbo-rl worker --controller <host>:<port> --gpu
+<i>` once per GPU everywhere. `scripts/modal_run.py --arm two-machines` does this on Modal.
 
 ## Profiling other trainers
 

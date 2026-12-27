@@ -9,17 +9,18 @@ import asyncio
 from collections import defaultdict
 from pathlib import Path
 
-from turbo_rl.tasks.base import eval_seeds, task_languages
+from turbo_rl.tasks.base import difficulty_of, eval_seeds, task_languages
 from turbo_rl.tasks.jsonl import JsonlSource
 
 
 def eval_sets(cfg, source, train_tasks: list[str]) -> list[tuple[str, object, list]]:
-    """(split, source, problems) for the training tasks, the held-out tasks and each benchmark."""
+    """(split, source, problems) for the training tasks, the held-out tasks and each benchmark.
+    Each task is evaluated at its training difficulty (`tasks.difficulty`)."""
     seeds = eval_seeds(cfg.eval.seeds_per_task)
     langs = cfg.eval.languages or cfg.tasks.languages
 
     def problems(tasks):
-        return [source.build(t, s, lang, 0) for t in tasks
+        return [source.build(t, s, lang, difficulty_of(cfg.tasks.difficulty, t)) for t in tasks
                 for lang in task_languages(source, t, langs) for s in seeds]
 
     out = [("train_tasks", source, problems(train_tasks))]
