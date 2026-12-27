@@ -75,7 +75,10 @@ Groups where every answer got the same reward carry no learning signal and are s
 (`train.train_zero_advantage: true` trains on them anyway, which only costs time). If most
 groups end up like that, the tasks are too easy or too hard for the model. `tasks.selector:
 adaptive` samples less often from the tasks, difficulties and languages whose groups keep coming
-back with no signal, while still visiting each of them now and then.
+back with no signal, while still visiting each of them now and then. `rollout.refill: true` replaces dropped groups
+with new ones so the step keeps its full batch, and `tasks.selector: curriculum` pauses buckets
+that are solved almost always or never and can move tasks to a harder difficulty
+(`tasks.curriculum.promote`).
 
 ## Your own tasks
 

@@ -68,7 +68,8 @@ class TrainSampler:
     With a `selector`, each problem of that order is kept with its bucket's weight as probability
     and passed over otherwise. The draw depends on `seed` and the position only, so the position
     is the whole state (the selector saves its own). `iter()` starts from the beginning, or from
-    the loaded position; `state_dict()` follows the iterator used last.
+    the loaded position; `state_dict()` follows the iterator used last. A selector with
+    `difficulty(task)` (the curriculum) also sets each task's difficulty; seeds are unchanged.
     """
 
     def __init__(self, source: TaskSource, tasks: list[str], languages: list[str],
@@ -84,6 +85,15 @@ class TrainSampler:
         for t, d in self.difficulty.items():
             if d:
                 source.build(t, seed, self.langs[t][0], d)
+        if hasattr(selector, "bind"):
+            selector.bind(self.langs, self.difficulty, self._can_build)
+
+    def _can_build(self, task: str, difficulty: int) -> bool:
+        try:
+            self.source.build(task, self.seed, self.langs[task][0], difficulty)
+        except (ValueError, KeyError):  # rlvr_taskgen: no such level; jsonl: no such row
+            return False
+        return True
 
     def state_dict(self) -> dict:
         return {"position": self._position}
@@ -101,6 +111,11 @@ class TrainSampler:
         draw = random.Random(f"{self.seed}:{position}").random()
         return draw < self.selector.weight(bucket)
 
+    def _difficulty(self, task: str) -> int:
+        if hasattr(self.selector, "difficulty"):
+            return self.selector.difficulty(task)
+        return self.difficulty[task]
+
     def _problems(self, start: int):
         size = len(self.tasks) * self.items
         e, skip = divmod(start, size)
@@ -115,7 +130,7 @@ class TrainSampler:
                 ls = self.langs[t]
                 lang = ls[(g + self.tasks.index(t)) % len(ls)]
                 position = e * size + k
-                d = self.difficulty[t]
+                d = self._difficulty(t)
                 if self._keep(position, (t, d, lang)):
                     self._position = position + 1
                     yield self.source.build(t, seed, lang, d)

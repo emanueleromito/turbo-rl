@@ -28,7 +28,7 @@ from turbo_rl.profiler.summary import nvml_summary, run_summary, write_json
 from turbo_rl.rewards.guards import make_guards
 from turbo_rl.rewards.pool import RewardPool, score_group
 from turbo_rl.scheduler import CarryoverScheduler, StrictScheduler, request_seed
-from turbo_rl.selector import Selector
+from turbo_rl.selector import make_selector
 from turbo_rl.tasks.base import TrainSampler, eval_seeds
 from turbo_rl.trainer.ddp import Trainer, _gaps
 from turbo_rl.wandb_log import WandbLogger, check_available
@@ -145,15 +145,16 @@ async def agreement_check(cfg, engine, trainer, problems) -> float:
 def _step_record(cfg, step, result, queued: int) -> dict:
     groups, train_out = result.groups, result.train_out
     flat = [r for grp in groups for r in grp]
-    rewards = [r.reward for r in flat]
-    same = sum(len({r.reward for r in grp}) == 1 for grp in groups)
+    scored = groups + result.zero_groups  # refill: the dropped groups count here too
+    rewards = [r.reward for grp in scored for r in grp]
+    same = sum(len({r.reward for r in grp}) == 1 for grp in scored)
     gap = train_out["agreement_gap"]
     if gap is not None and gap > cfg.check.agreement_max_gap:
         warnings.warn(f"step {step}: agreement gap {gap:.4f} nats > {cfg.check.agreement_max_gap}")
     return {
         "step": step,
         "reward_mean": sum(rewards) / len(rewards),
-        "zero_variance_share": same / len(groups),
+        "zero_variance_share": same / len(scored),
         "truncated_share": sum(r.finish_reason == "length" for r in flat) / len(flat),
         "completion_tokens_mean": sum(len(r.token_ids) for r in flat) / len(flat),
         "lagged_token_share": lagged_token_share(flat, result.version),
@@ -235,7 +236,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
     source = make_source(cfg)
     tasks = train_tasks(cfg, source)
     seed = cfg.tasks.problem_seed if cfg.tasks.problem_seed is not None else cfg.run.seed
-    selector = Selector(cfg) if cfg.tasks.selector == "adaptive" else None
+    selector = make_selector(cfg)
 
     def make_sampler(selector=None):
         return TrainSampler(source, tasks, cfg.tasks.languages, cfg.tasks.items_per_task, seed,
@@ -282,8 +283,9 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
         for step in range(first, cfg.run.steps + 1):
             result, metrics = await _run_step(scheduler, engine, step)
             if selector:
-                for grp in result.groups:
+                for grp in result.groups + result.zero_groups:
                     selector.update(grp[0].problem, [r.reward for r in grp])
+                selector.step_done()
             records.append({**_step_record(cfg, step, result, len(scheduler.queue)),
                             **counters(), **metrics})
             _append(steps_path, records[-1:])

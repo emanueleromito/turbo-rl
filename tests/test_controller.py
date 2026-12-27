@@ -215,12 +215,18 @@ def test_carryover_full_finetune_with_drain(tmp_path, model_dir):
     assert all(s["agreement_gap"] is None or s["agreement_gap"] >= 0 for s in steps)
 
 
-@pytest.mark.parametrize("lora", [False, True])
-def test_resume_equals_uninterrupted(tmp_path, model_dir, monkeypatch, lora):
+CURRICULUM = {"selector": "curriculum",
+              "curriculum": {"window": 2, "min_groups": 1, "easy": 0.75, "readmit_after": 2}}
+
+
+@pytest.mark.parametrize("lora, tasks, refill", [(False, {"selector": "adaptive"}, False),
+                                                 (True, {"selector": "adaptive"}, False),
+                                                 (False, CURRICULUM, True)])
+def test_resume_equals_uninterrupted(tmp_path, model_dir, monkeypatch, lora, tasks, refill):
     from turbo_rl import controller
 
     base = _config(tmp_path, model_dir)
-    keys = {"run": {"steps": 5}, "tasks": {"selector": "adaptive"},
+    keys = {"run": {"steps": 5}, "tasks": tasks, "rollout": {"refill": refill},
             "cluster": {"checkpoint_every_steps": 2},
             "model": {"lora": {"enabled": lora, "rank": 4, "alpha": 8}}}
 
@@ -261,6 +267,8 @@ def test_resume_equals_uninterrupted(tmp_path, model_dir, monkeypatch, lora):
     assert _lines(runs / "whole" / "eval.jsonl") == _lines(runs / "cut" / "eval.jsonl")
     summary = json.loads((runs / "cut" / "summary.json").read_text(encoding="utf-8"))
     assert summary["steps"] == 5 and set(summary["eval_accuracy"]) == {"2", "4", "5"}
+    if refill:  # zero groups were dropped, and replaced, on the way
+        assert sum(s["dropped_zero_groups"] for s in after) > 0
 
 
 def test_agreement_check_stops_run(tmp_path, model_dir):

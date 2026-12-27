@@ -10,6 +10,10 @@ Carry-over mode (`CarryoverScheduler`): a constant number of groups is in flight
 updates while they decode, and a group too old for the next update is dropped and its prompt run
 again.
 
+With `rollout.refill` (DAPO dynamic sampling) both modes drop scored groups whose advantages are
+all zero and run other prompts in their place, until the step has `prompts_per_step` groups with
+signal or `refill_max_groups` were dropped; past that cap zero groups are trained on as usual.
+
 Both rely only on the Engine and Trainer interfaces. Trainer calls run in one worker thread and
 scoring in another, so the event loop (and the engine) keeps going.
 """
@@ -21,7 +25,7 @@ import hashlib
 import math
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import torch
 
@@ -60,15 +64,26 @@ class StepResult:
     cancelled_groups: int = 0  # cancelled or finished too late; prompt queued
     tail_filled_groups: int = 0  # accumulated before the last group was scored
     stale_groups: int = 0  # over the version lag; prompt queued
+    zero_groups: list[list[Rollout]] = field(default_factory=list)  # refill: dropped, scored
+    refill_groups: int = 0  # refill: groups launched beyond the step's batch
 
     def stats(self) -> dict:
         stopped = sum(r.finish_reason == "cancelled" for g in self.groups for r in g)
         return {"cancelled_groups": self.cancelled_groups, "stale_groups": self.stale_groups,
-                "tail_filled_groups": self.tail_filled_groups, "stopped_answers": stopped}
+                "tail_filled_groups": self.tail_filled_groups, "stopped_answers": stopped,
+                "dropped_zero_groups": len(self.zero_groups),
+                "refill_groups": self.refill_groups}
 
 
 def _flat(groups):
     return [r for g in groups for r in g]
+
+
+def has_signal(group: list[Rollout]) -> bool:
+    """Whether the trainer would forward any answer of this group: in the loss, with tokens and
+    a non-zero advantage."""
+    adv = group_advantages(torch.tensor([r.reward for r in group]), len(group)).tolist()
+    return any(a != 0 and r.in_loss and r.token_ids for r, a in zip(group, adv))
 
 
 class _Scheduler:
@@ -200,14 +215,27 @@ class StrictScheduler(_Scheduler):
         # no long queue: cancelled prompts simply go first in the next step
         return [self.queue.popleft() if self.queue else next(self.problems) for _ in range(n)]
 
+    def _refill_problem(self) -> Problem:
+        # with the long queue, queued prompts wait for a step of their own
+        if self.queue and not self.cfg.rollout.long_queue:
+            return self.queue.popleft()
+        return next(self.problems)
+
     async def run_step(self, step: int, rec) -> StepResult:
         self._begin(step)
-        need, version = self.cfg.rollout.prompts_per_step, self.trainer.version
+        r = self.cfg.rollout
+        need, version = r.prompts_per_step, self.trainer.version
         opened = [self._open(p) for p in self._next_batch()]
         runs = [run for run, _ in opened]
         kept: dict[int, list[Rollout]] = {}
         scored: list[list[Rollout]] = []
+        zero: dict[int, list[Rollout]] = {}  # refill: dropped groups
+        count = {"waiting": len(runs), "extra": 0}  # refill: launched, not yet scored
         start = rec.clock()
+
+        def close() -> None:
+            rec.interval(0, "generate", start, rec.clock())
+            self._cancel(runs)
 
         async def run_group(run: _Run, seed: int) -> None:
             group = await self._generate(run, seed)
@@ -215,13 +243,37 @@ class StrictScheduler(_Scheduler):
                 return  # the step is closed
             kept[run.gid] = group
             if len(kept) == need:
-                rec.interval(0, "generate", start, rec.clock())
-                self._cancel(runs)
+                close()
             await self._score(group)
             scored.append(group)
             self._wake.set()
 
-        work = [asyncio.ensure_future(run_group(run, seed)) for run, seed in opened]
+        async def refill_group(run: _Run, seed: int) -> None:
+            """The step closes on scored groups with signal, not on generated ones."""
+            group = await self._generate(run, seed)
+            if len(scored) == need:
+                return
+            await self._score(group)
+            if len(scored) == need:
+                return  # closed while this one was scored
+            count["waiting"] -= 1
+            if len(zero) < r.refill_max_groups and not has_signal(group):
+                zero[run.gid] = group
+                if len(scored) + count["waiting"] < need:
+                    count["waiting"] += 1
+                    count["extra"] += 1
+                    new, new_seed = self._open(self._refill_problem())
+                    runs.append(new)
+                    await refill_group(new, new_seed)
+                return
+            kept[run.gid] = group
+            scored.append(group)
+            self._wake.set()
+            if len(scored) == need:
+                close()
+
+        fn = refill_group if r.refill else run_group
+        work = [asyncio.ensure_future(fn(run, seed)) for run, seed in opened]
         if self.cfg.train.tail_fill:
             work.append(asyncio.ensure_future(self._tail_fill(scored, rec)))
         watch = [asyncio.ensure_future(self._stop_stragglers())
@@ -237,13 +289,15 @@ class StrictScheduler(_Scheduler):
         else:
             early = 0
             out = await self._train(rec, self.trainer.step, groups)
-        for gid in kept:
+        for gid in [*kept, *zero]:
             del self.open[gid]
         late = list(self.open)
         self._requeue(late)
         self._sync(rec)
         return StepResult(groups, version, out, cancelled_groups=len(late),
-                          tail_filled_groups=early)
+                          tail_filled_groups=early,
+                          zero_groups=[zero[run.gid] for run in runs if run.gid in zero],
+                          refill_groups=count["extra"])
 
     async def _tail_fill(self, scored: list, rec) -> int:
         """Accumulate gradients on scored groups, starting once half of them are there and fewer
@@ -286,6 +340,8 @@ class CarryoverScheduler(_Scheduler):
         self._error: BaseException | None = None
         self._stale = 0
         self._refill = False  # new groups are launched only while a step runs
+        self._zero: list[list[Rollout]] = []  # rollout.refill: dropped since the last batch
+        self._closing = False  # drain(): cancelled groups keep their prompts
 
     def _oldest(self) -> int:
         return self.trainer.version - self.cfg.train.max_version_lag
@@ -317,6 +373,12 @@ class CarryoverScheduler(_Scheduler):
         await self._score(group)
         if group_version(group) < self._oldest():
             self._drop([run.gid])
+        elif (self.cfg.rollout.refill and not self._closing
+              and len(self._zero) < self.cfg.rollout.refill_max_groups
+              and not has_signal(group)):
+            del self.open[run.gid]  # prompt used up; a new group takes its place
+            self._zero.append(group)
+            self._fill()
         else:
             self.buffer.add(group)
 
@@ -339,6 +401,7 @@ class CarryoverScheduler(_Scheduler):
                 if self._error:
                     raise self._error
             groups, version = self.buffer.take(need), self.trainer.version
+            zero, self._zero = self._zero, []
             for g in groups:
                 del self.open[g[0].group_id]
             drain = self.cfg.train.carryover_drain
@@ -353,7 +416,8 @@ class CarryoverScheduler(_Scheduler):
             await self._finish_running()
         self._sync(rec)
         rec.interval(0, "generate", start, rec.clock())
-        return StepResult(groups, version, out, stale_groups=self._stale)
+        return StepResult(groups, version, out, stale_groups=self._stale, zero_groups=zero,
+                          refill_groups=len(zero))
 
     async def _drop_stale(self) -> None:
         """Queue again the prompts of groups too old for the next update. Those still running
@@ -376,6 +440,7 @@ class CarryoverScheduler(_Scheduler):
 
     async def drain(self) -> None:
         """Stop every running group; its prompt goes back to the queue with the next save."""
+        self._closing = True
         self._cancel(list(self.open.values()))
         while self._tasks:
             await self._wait()
