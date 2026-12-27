@@ -76,6 +76,14 @@ def lora_kwargs(cfg) -> dict:
                 max_lora_rank=min(r for r in LORA_RANKS if r >= cfg.model.lora.rank))
 
 
+def quantization_kwargs(cfg) -> dict:
+    """`LLM` arguments for a 4-bit base: the same NF4 base the trainer holds under QLoRA, unless
+    `model.engine_quantized` is false (then the engine serves the unquantized base)."""
+    if cfg.model.quantize == "none" or not cfg.model.engine_quantized:
+        return {}
+    return {"quantization": "bitsandbytes"}
+
+
 def speculative_kwargs(rollout) -> dict:
     """`LLM` arguments for n-gram speculative decoding (vllm `config/speculative.py`; the n-gram
     window defaults to 5 tokens in `v1/worker/gpu/spec_decode/ngram/config.py`). vLLM's drafter
@@ -169,6 +177,7 @@ class VLLMEngine:
             kwargs["max_model_len"] = cfg.model.max_model_len
         if cfg.model.lora.enabled:
             kwargs |= lora_kwargs(cfg)
+        kwargs |= quantization_kwargs(cfg)
         kwargs |= speculative_kwargs(cfg.rollout)
         self._llm = LLM(**kwargs)
         compat.probe(self._llm, full_weights=not cfg.model.lora.enabled)

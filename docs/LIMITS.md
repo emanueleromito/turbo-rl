@@ -29,6 +29,13 @@ to exceed it. The trainer already computes log-probs in float32; what is left is
 the two forward passes, which code can't remove. Use fp16 (`model.dtype`), or raise the threshold
 knowingly.
 
+With QLoRA (`model.quantize: nf4`) the engine serves the same 4-bit base by default, through vLLM's
+bitsandbytes loader, so the gap still measures only the two forward passes. Whether vLLM's 4-bit
+kernels give the same numbers as the trainer's has not been measured; `tests/test_gpu.py` does
+it. With `model.engine_quantized: false` the engine serves the bf16 base while the trainer uses
+the 4-bit one: the gap then also holds the quantization error, so it widens, and the check may
+need a higher threshold. QLoRA needs the vLLM engine and a CUDA GPU.
+
 A lost worker stops the whole run, and there is no recovery short of restarting with `--resume`
 from the last checkpoint (every `cluster.checkpoint_every_steps`, 50 by default). Nothing restarts
 lost workers on its own. With full fine-tuning across machines, gradient exchange depends on
@@ -47,6 +54,13 @@ NVML utilisation only shows that a kernel was running, not that it did useful wo
 `summary.json` also gives trained tokens per second per GPU and, from the parameter count, a lower
 bound on model FLOP/s; with `logging.gpu_peak_tflops` set it gives MFU. These count 2N FLOPs per
 token for generation and 6N for training (4N with LoRA), and leave out attention.
+
+The TRL baselines are not yet measured. `--baseline async` (TRL's `AsyncGRPOTrainer`) differs
+from turbo-rl in ways TRL does not let us turn off: it drops groups with zero spread before the
+loss, packs a step by tokens, so a step can hold more answers than `prompts_per_step *
+group_size`, masks tokens whose engine/trainer ratio is outside [0.5, 5], and cannot leave
+truncated answers out. `compare_efficiency.py` counts its answers per step from TRL's log. It
+runs on one trainer GPU beside one server GPU, so it is not a like-for-like GPU count.
 
 The CPU tests don't use vLLM, so anything specific to vLLM sampling, speculative decoding or
 adapter serving is only caught by the GPU tests. Speculative decoding uses vLLM's n-gram drafter,

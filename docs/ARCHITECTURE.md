@@ -26,7 +26,7 @@ kernels are out of scope.
 | Rollout engine | Generates answers with vLLM, or with transformers for tests and CPU runs | `engine/` |
 | Reward workers | A CPU process pool that scores each answer as soon as it finishes | `rewards/` |
 | Trajectory buffer | Stores tokens, engine log-probabilities, weight version and reward per answer | `buffer.py` |
-| Trainer | The PyTorch GRPO update, with optional LoRA | `trainer/` |
+| Trainer | The PyTorch GRPO update, with optional LoRA or QLoRA | `trainer/` |
 | Scheduler and controller | Over-request, long queue, tail fill and weight sync; the step loop, evaluation and checkpoints | `scheduler.py`, `controller.py` |
 | Profiler | Assigns every GPU-second to generating, training, syncing or idle | `profiler/` |
 
@@ -144,6 +144,11 @@ default) and compares the engine's and the trainer's log-probabilities on the sa
 the mean absolute difference is above `check.agreement_max_gap` (0.02 nats by default), or is NaN,
 the run stops. The same statistic is logged at every step with a warning when it goes over.
 
+With QLoRA (`model.quantize: nf4`) the trainer loads the base in 4 bits (NF4, double quantization,
+compute in `model.dtype`) and trains only the adapter. The engine serves the same 4-bit base, so
+the check still compares like with like; `model.engine_quantized: false` serves the bf16 base
+instead, and the gap then includes the quantization error.
+
 Sampling uses temperature 1.0 with no top-p or top-k, and each request gets its own seed derived
 from the run seed, the step and the prompt index. `model.dtype` is `bf16` by default or `fp16`; in
 fp16 a step is skipped when the gradient norm isn't finite. Config, seeds and package versions are
@@ -214,6 +219,9 @@ resumed run continues the same W&B run.
 
 `turbo-rl profile -- <command>` wraps any other command, a TRL run for example, with the same NVML
 sampler and wall clock, so baselines are measured with the same instrument.
+`scripts/compare_efficiency.py` names a TRL run after its baseline (`trl-sleep`, `trl-async`, ...)
+from the `baseline.json` that `scripts/train_trl.py` writes, and counts answers per step from TRL's
+log when the trainer packs steps by tokens.
 
 Each mechanism can be switched on by its own config flag, which makes it possible to add them one
 at a time: the plain synchronous loop (`configs/pilot_sync.yaml`), then over-request with the long

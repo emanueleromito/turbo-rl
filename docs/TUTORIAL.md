@@ -100,6 +100,19 @@ A stopped run can go on from its last checkpoint:
 The steps after the checkpoint are run again and their old records are dropped, so the logs read
 as if the run had never stopped.
 
+## Less GPU memory: QLoRA
+
+With LoRA on, the base model can be loaded in 4 bits (needs `bitsandbytes`, a CUDA GPU and the
+vLLM engine):
+
+    model:
+      quantize: nf4
+      lora:
+        enabled: true
+
+The engine serves the same 4-bit base. `model.engine_quantized: false` serves the bf16 base
+instead, which uses more memory and widens the engine/trainer gap (see `docs/LIMITS.md`).
+
 ## More GPUs and machines
 
 On one machine nothing changes: with more than one visible GPU the run starts one worker per GPU,
@@ -135,3 +148,9 @@ compared with other trainers:
 It writes `gpu.jsonl` and `summary.json` under `runs/<name>/`. `scripts/train_trl.py` runs TRL's
 GRPO with the model, answer length, thinking mode and LoRA settings of a turbo-rl config, and
 `scripts/compare_efficiency.py` puts the profiled run and turbo-rl runs side by side in one table.
+
+`--baseline` picks the TRL setting: `colocate` (the default), `sleep` (adds
+`vllm_enable_sleep_mode`), `dapo` (rows with zero advantage are not forwarded, as turbo-rl skips
+them) or `async` (TRL's `AsyncGRPOTrainer` against a vLLM server started with `--serve` on another
+GPU). The script's docstring lists how each one differs from turbo-rl. On Modal the arms are
+`big-trl`, `big-trl-sleep`, `big-trl-dapo` and `big-trl-async --gpus 2`.
