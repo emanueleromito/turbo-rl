@@ -270,6 +270,19 @@ def test_agreement_check_stops_run(tmp_path, model_dir):
     assert _lines(tmp_path / "runs" / "smoke" / "steps.jsonl") == []
 
 
+def test_agreement_mismatch_correct_goes_on(tmp_path, model_dir):
+    """`loss.mismatch: correct` warns at the failed check and weights the loss instead."""
+    path = _edit(_config(tmp_path, model_dir, agreement_max_gap=0.0), "corr",
+                 run={"steps": 2}, loss={"mismatch": "correct"})
+    with pytest.warns(UserWarning, match="agreement check failed"):
+        res = runner.invoke(app, ["train", str(path)], catch_exceptions=False)
+    assert res.exit_code == 0
+    steps = _lines(tmp_path / "runs" / "corr" / "steps.jsonl")
+    assert len(steps) == 2
+    # the tiny model's answers rarely reach the loss, so the values are in test_trainer.py
+    assert all({"is_weight_mean", "is_masked_share", "mismatch_kl/0"} <= s.keys() for s in steps)
+
+
 def test_eval_languages_narrows_eval_only(tmp_path, model_dir):
     from turbo_rl.eval import eval_sets
     from turbo_rl.tasks.jsonl import JsonlSource

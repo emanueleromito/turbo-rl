@@ -23,12 +23,10 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 
-import torch
-
 from turbo_rl.buffer import TrajectoryBuffer, group_version
 from turbo_rl.engine.base import Rollout
 from turbo_rl.tasks.base import Problem
-from turbo_rl.trainer.loss import group_advantages
+from turbo_rl.trainer.loss import row_weights, step_advantages
 
 POLL_S = 0.1
 # Straggler stop (TailRoll): 3 of 4 siblings finished, the others past 128 tokens, and at most
@@ -156,8 +154,9 @@ class _Scheduler:
         args = ()
         if groups is not None:
             rollouts = _flat(groups)
-            rewards = torch.tensor([r.reward for r in rollouts])
-            args = (rollouts, group_advantages(rewards, self.cfg.rollout.group_size).tolist())
+            weights = row_weights(rollouts, self.cfg)  # None unless loss.aggregation is set
+            args = ((rollouts, step_advantages(rollouts, self.cfg))
+                    + (() if weights is None else (weights,)))
         with rec.span(0, "train"):
             return await asyncio.get_running_loop().run_in_executor(self._train_pool, fn, *args)
 

@@ -190,6 +190,26 @@ def test_all_off_is_the_synchronous_loop():
     assert [r.version for r in out] == [0, 1, 2]
 
 
+def test_aggregation_weights_reach_the_trainer():
+    """Default: two arguments, as before; with `loss.aggregation` the per-answer weights too."""
+
+    class Recording(FakeTrainer):
+        def step(self, rollouts, advantages, weights=None):
+            self.got = (advantages, weights)
+            return super().step(rollouts, advantages)
+
+    plain, weighted = Recording(), Recording()
+    _run(_cfg(), FakeEngine(lambda p: 2, 16), plain, 1)
+    cfg = _cfg()
+    cfg.loss.aggregation = "sequence"
+    cfg.loss.scale_rewards = "none"
+    _run(cfg, FakeEngine(lambda p: 2, 16), weighted, 1)
+    assert plain.got[1] is None
+    adv, w = weighted.got
+    assert w == [0.5] * len(w)  # every answer has 2 tokens
+    assert adv == pytest.approx([-0.5, 0.5] * (len(adv) // 2))  # rewards 0 1 0 1, no std
+
+
 def test_over_request_long_queue_trains_every_prompt_once():
     # every fifth prompt is slow, so each over-requested step cancels exactly it
     engine = FakeEngine(lambda p: 50 if p.seed % 5 == 0 else 1 + p.seed % 5, 20)

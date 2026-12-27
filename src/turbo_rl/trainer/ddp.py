@@ -16,7 +16,14 @@ import torch
 from torch.utils.checkpoint import checkpoint
 
 from turbo_rl.engine.prompting import encode_prompt
-from turbo_rl.trainer.loss import decoupled_loss, grpo_loss
+from turbo_rl.trainer.loss import (
+    STALENESS_BINS,
+    decoupled_loss,
+    grpo_loss,
+    is_weights,
+    mismatch_k3,
+    staleness_bin,
+)
 
 DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16}
 # Under fp16 small gradients round to 0 and large ones overflow. The loss is a sum over tokens, so
@@ -137,7 +144,10 @@ class Trainer:
     def _reset(self) -> None:
         """Forget the gradients and statistics of the step being accumulated."""
         self.opt.zero_grad(set_to_none=True)
-        self._stats = [0.0] * 5  # in-loss tokens, loss sum, forwarded rollouts, gap sum, gaps
+        # in-loss tokens, loss sum, forwarded rollouts, gap sum, gaps, loss units (the divisor),
+        # importance weight sum, weighted tokens, masked tokens, tokens left out for staleness,
+        # then mismatch KL sum and tokens per staleness bin
+        self._stats = [0.0] * (10 + 2 * len(STALENESS_BINS))
         self._seen: list = []  # rollouts whose agreement gap can be measured
 
     def _fresh(self, rollout) -> bool:
@@ -145,42 +155,95 @@ class Trainer:
         strict_full = self.peft is None and self.cfg.mode == "strict"
         return strict_full or rollout.version == self.version
 
-    def _loss_sum(self, lp, mask, rollouts, adv):
-        """Loss summed over the tokens: plain for fresh rollouts, decoupled for older ones."""
-        t = self.cfg.train
+    def _lag(self, rollout) -> int:
+        """Weight versions between the answer's sampling and this step (0 when fresh)."""
+        return 0 if self._fresh(rollout) else self.version - rollout.version
+
+    def _loss_sum(self, lp, mask, rollouts, adv, row_w=None):
+        """Loss summed over the tokens: plain for fresh rollouts, decoupled for older ones. With
+        `loss.mismatch: correct`, every rollout is weighted by pi_trainer / pi_engine instead
+        (`loss.correction`), which also covers the lag of older ones."""
+        t, lc = self.cfg.train, self.cfg.loss
+        eps = t.clip_epsilon if lc.clip_low is None else lc.clip_low
+        high = t.clip_epsilon if lc.clip_high is None else lc.clip_high
+        kw = {"eps_high": None if high == eps else high, "objective": lc.objective,
+              "loss_cfg": lc}
+        width = lp.size(1)
+        behav = None
+        if lc.mismatch == "correct" or not all(self._fresh(r) for r in rollouts):
+            behav = torch.tensor([r.logprobs + [0.0] * (width - len(r.logprobs))
+                                  for r in rollouts], device=self.device)
+        if lc.mismatch == "correct":
+            w = is_weights(lp, behav, mask, lc.correction)
+            wt = w.expand_as(mask) * mask
+            self._stats[6] += float(wt.sum())
+            self._stats[7] += float(mask.sum())
+            self._stats[8] += float(((wt == 0) & (mask > 0)).sum())
+            return grpo_loss(lp, adv, mask, 1, eps, weights=w, row_weights=row_w, **kw)
         fresh = torch.tensor([self._fresh(r) for r in rollouts], device=self.device)
-        loss = grpo_loss(lp[fresh], adv[fresh], mask[fresh], 1, t.clip_epsilon)
+
+        def rows(x, sel):
+            return None if x is None else x[sel]
+
+        loss = grpo_loss(lp[fresh], adv[fresh], mask[fresh], 1, eps,
+                         row_weights=rows(row_w, fresh), **kw)
         if fresh.all():
             return loss
-        width, old = lp.size(1), ~fresh
-        behav = torch.tensor([r.logprobs + [0.0] * (width - len(r.logprobs)) for r in rollouts],
-                             device=self.device)
+        old = ~fresh
         # no optimizer step has happened since: the weights before the update are the current ones
         return loss + decoupled_loss(lp[old], lp[old].detach(), behav[old], adv[old], mask[old],
-                                     1, t.clip_epsilon, t.is_weight_cap)
+                                     1, eps, t.is_weight_cap, row_weights=rows(row_w, old), **kw)
 
-    def accumulate(self, rollouts, advantages: list[float]) -> None:
+    def _add_mismatch(self, lp, mask, rollouts) -> None:
+        """Mismatch KL (k3) summed per staleness bin, on the forwarded rollouts."""
+        n = len(STALENESS_BINS)
+        for i, r in enumerate(rollouts):
+            k = len(r.logprobs)
+            kl = mismatch_k3(lp[i, :k], torch.tensor(r.logprobs, device=self.device))
+            b = staleness_bin(self._lag(r))
+            self._stats[10 + b] += float(kl.sum())
+            self._stats[10 + n + b] += k
+
+    def accumulate(self, rollouts, advantages: list[float], weights=None) -> None:
         """Add the gradients of these rollouts to the current step, as sums over tokens.
         Rollouts out of the loss or with zero advantage add exactly 0 to the loss and its
         gradient, so they are not forwarded unless `train.train_zero_advantage` is set; in-loss
-        ones always count in the token total."""
-        rows = [(r, a) for r, a in zip(rollouts, advantages) if r.in_loss and r.token_ids]
-        self._stats[0] += sum(len(r.token_ids) for r, _ in rows)
+        ones always count in the token total. `weights`: per-rollout loss weights for
+        `loss.aggregation` (`loss.row_weights`), None for the token mean. Rollouts more than
+        `loss.max_staleness` versions old leave the loss (all tokens of an answer share one
+        version, so the per-token mask drops whole answers)."""
+        lc = self.cfg.loss
+        if weights is None:
+            weights = [None] * len(rollouts)
+        rows = [(r, a, w) for r, a, w in zip(rollouts, advantages, weights)
+                if r.in_loss and r.token_ids]
+        if lc.max_staleness is not None:
+            stale = [x for x in rows if self._lag(x[0]) > lc.max_staleness]
+            self._stats[9] += sum(len(r.token_ids) for r, _, _ in stale)
+            rows = [x for x in rows if self._lag(x[0]) <= lc.max_staleness]
+        self._stats[0] += sum(len(r.token_ids) for r, _, _ in rows)
+        limit = self.cfg.rollout.max_new_tokens
+        self._stats[5] += sum(len(r.token_ids) if w is None
+                              else w * (limit if lc.aggregation == "fixed" else len(r.token_ids))
+                              for r, _, w in rows)
         # similar lengths together, as TRL: less padding, and the loss is a sum over tokens anyway
         keep_zero = self.cfg.train.train_zero_advantage
-        rows = sorted(((r, a) for r, a in rows if a != 0 or keep_zero),
+        rows = sorted((x for x in rows if x[1] != 0 or keep_zero),
                       key=lambda x: len(x[0].token_ids))
         self._stats[2] += len(rows)
         self._seen += [r for r in rollouts if r.token_ids and self._fresh(r)]
         for mb in self._micro_batches(rows):
-            rs = [r for r, _ in mb]
+            rs = [r for r, _, _ in mb]
             p_ids, p_mask, c_ids, c_mask = collate(self.tokenizer, rs, self.device,
                                                    self.cfg.model.thinking)
-            adv = torch.tensor([a for _, a in mb], dtype=torch.float32, device=self.device)
+            adv = torch.tensor([a for _, a, _ in mb], dtype=torch.float32, device=self.device)
+            row_w = None if mb[0][2] is None else torch.tensor(
+                [w for _, _, w in mb], dtype=torch.float32, device=self.device)
             with self._autocast():
                 lp = completion_logps(self.lm, p_ids, p_mask, c_ids, c_mask,
                                       self.cfg.rollout.temperature)
-            loss = self._loss_sum(lp, c_mask.float(), rs, adv)
+            loss = self._loss_sum(lp, c_mask.float(), rs, adv, row_w)
+            self._add_mismatch(lp.detach(), c_mask, rs)
             (loss * self.loss_scale).backward()
             self._stats[1] += loss.item()
             fresh = [(lp[i, : len(r.token_ids)].tolist(), r) for i, r in enumerate(rs)
@@ -203,10 +266,11 @@ class Trainer:
         """One optimizer step on the accumulated gradients of all ranks, divided by the number
         of in-loss tokens. Every rank must call it, also one that had no rollouts.
         Under fp16 a step whose gradients overflowed changes no weight and halves the loss scale."""
-        n_tokens, loss, forwarded, gap_sum, n_gaps = self._summed(self._stats)
+        stats = self._summed(self._stats)
+        n_tokens, loss, forwarded, gap_sum, n_gaps, units = stats[:6]
         if not n_gaps:  # no fresh rollout forwarded: measure on those with zero advantage
             self._add_gaps(_gaps(self.logps(self._seen), self._seen))
-            gap_sum, n_gaps = self._summed(self._stats[3:])
+            gap_sum, n_gaps = self._summed(self._stats[3:5])
         if not math.isfinite(loss):  # the forward overflowed: a smaller loss scale cannot help
             raise FloatingPointError(f"the loss is {loss} at version {self.version}")
         if forwarded:
@@ -216,7 +280,7 @@ class Trainer:
                         p.grad = torch.zeros_like(p)
                     torch.distributed.all_reduce(p.grad)
                 if p.grad is not None:
-                    p.grad /= max(n_tokens, 1) * self.loss_scale
+                    p.grad /= max(units, 1) * self.loss_scale
         lr = self.sched.get_last_lr()[0]
         grad_norm = float(
             torch.nn.utils.clip_grad_norm_(self.params, self.cfg.train.max_grad_norm))
@@ -229,13 +293,28 @@ class Trainer:
             self.sched.step()
         self.version += 1
         self._reset()
-        return {"loss": loss / max(n_tokens, 1), "grad_norm": None if skipped else grad_norm,
+        return {"loss": loss / max(units, 1), "grad_norm": None if skipped else grad_norm,
                 "lr": lr, "skipped_step": skipped,
                 "trained_tokens": int(n_tokens), "forwarded_rollouts": int(forwarded),
-                "agreement_gap": gap_sum / n_gaps if n_gaps else None}
+                "agreement_gap": gap_sum / n_gaps if n_gaps else None,
+                **self._loss_stats(stats)}
 
-    def step(self, rollouts, advantages: list[float]) -> dict:
-        self.accumulate(rollouts, advantages)
+    def _loss_stats(self, stats) -> dict:
+        """Keys of the `loss:` options, flat so that the step record stays one level deep."""
+        lc, n = self.cfg.loss, len(STALENESS_BINS)
+        out = {}
+        for b, name in enumerate(STALENESS_BINS):
+            count = stats[10 + n + b]
+            out[f"mismatch_kl/{name}"] = stats[10 + b] / count if count else None
+        if lc.mismatch == "correct":
+            out["is_weight_mean"] = stats[6] / stats[7] if stats[7] else None
+            out["is_masked_share"] = stats[8] / stats[7] if stats[7] else None
+        if lc.max_staleness is not None:
+            out["stale_masked_tokens"] = int(stats[9])
+        return out
+
+    def step(self, rollouts, advantages: list[float], weights=None) -> dict:
+        self.accumulate(rollouts, advantages, weights)
         return self.finish_step()
 
     def weights(self):

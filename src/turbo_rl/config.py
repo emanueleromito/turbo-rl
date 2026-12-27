@@ -65,6 +65,55 @@ class TrainConfig(_Model):
     train_zero_advantage: bool = False
 
 
+class CorrectionConfig(_Model):
+    """Importance weight w = pi_trainer / pi_engine on the sampled tokens, detached, used when
+    `loss.mismatch` is `correct` (TRL 1.20.0 `vllm_importance_sampling_*`, whose defaults these
+    are). `truncate` clamps w to [floor, cap] (TIS); `mask` sets it to 0 outside (MIS)."""
+    level: Literal["token", "sequence"] = "sequence"  # sequence: w of the whole answer
+    mode: Literal["truncate", "mask"] = "mask"
+    cap: float | None = 3.0
+    floor: float | None = None  # IcePop: token, mask, floor 0.5, cap 5.0
+
+
+class LossConfig(_Model):
+    """Loss variants. The defaults are the GRPO loss as before: TRL's `dapo` loss type."""
+    # when the engine and the trainer disagree above check.agreement_max_gap at the start:
+    # stop the run, correct with importance weights (loss.correction), or only warn
+    mismatch: Literal["stop", "correct", "warn"] = "stop"
+    correction: CorrectionConfig = CorrectionConfig()
+    scale_rewards: Literal["group", "none"] = "group"  # none: r - group mean (Dr.GRPO)
+    # token: mean over the step's tokens; sequence: per answer, then over answers; prompt: per
+    # group, then over groups; fixed: sum over answers x rollout.max_new_tokens (Dr.GRPO)
+    aggregation: Literal["token", "sequence", "prompt", "fixed"] = "token"
+    objective: Literal["clip", "cispo", "sapo"] = "clip"
+    clip_low: float | None = None  # None = train.clip_epsilon; DAPO Clip-Higher: 0.2 / 0.28
+    clip_high: float | None = None
+    cispo_cap: float = 5.0  # CISPO weight bound (TRL's default epsilon_high for cispo)
+    sapo_tau_pos: float = 1.0
+    sapo_tau_neg: float = 1.05
+    overlong_buffer: int = 0  # DAPO overlong shaping over the last n tokens; 0 = off
+    overlong_penalty: float = 1.0  # reward lost at the token limit
+    length_penalty: float = 0.0  # reward lost per answer token, at most 1 (prime-rl `cost`)
+    max_staleness: int | None = None  # carryover: answers more versions old leave the loss
+
+    @model_validator(mode="after")
+    def _check(self) -> LossConfig:
+        c = self.correction
+        if c.cap is not None and c.floor is not None and not c.floor < c.cap:
+            raise ValueError("loss.correction.floor must be below loss.correction.cap")
+        if c.mode == "mask" and c.cap is None and c.floor is None:
+            raise ValueError("loss.correction mode mask needs a cap or a floor")
+        for k in ("clip_low", "clip_high"):
+            v = getattr(self, k)
+            if v is not None and not 0 <= v:
+                raise ValueError(f"loss.{k} must be >= 0")
+        if self.overlong_buffer < 0 or self.length_penalty < 0:
+            raise ValueError("loss.overlong_buffer and loss.length_penalty must be >= 0")
+        if self.max_staleness is not None and self.max_staleness < 0:
+            raise ValueError("loss.max_staleness must be >= 0")
+        return self
+
+
 class TasksConfig(_Model):
     source: Literal["rlvr_taskgen", "jsonl"] = "rlvr_taskgen"
     languages: list[str] = ["en", "it", "de"]  # [all] = every language the source has
@@ -132,6 +181,7 @@ class Config(_Model):
     mode: Literal["strict", "carryover"] = "strict"
     rollout: RolloutConfig = RolloutConfig()
     train: TrainConfig = TrainConfig()
+    loss: LossConfig = LossConfig()
     tasks: TasksConfig = TasksConfig()
     rewards: RewardsConfig = RewardsConfig()
     eval: EvalConfig = EvalConfig()
@@ -145,6 +195,12 @@ class Config(_Model):
             self.rollout.over_request = 1.5 if self.mode == "carryover" else 1.25
         if self.tasks.matched:  # the problems may not depend on the answers
             self.tasks.selector = "off"
+        return self
+
+    @model_validator(mode="after")
+    def _check_loss(self) -> Config:
+        if self.loss.overlong_buffer >= self.rollout.max_new_tokens:
+            raise ValueError("loss.overlong_buffer must be below rollout.max_new_tokens")
         return self
 
 

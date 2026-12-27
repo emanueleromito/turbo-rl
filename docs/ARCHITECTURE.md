@@ -143,6 +143,33 @@ Before the first update, the agreement check generates `check.agreement_samples`
 default) and compares the engine's and the trainer's log-probabilities on the sampled tokens. If
 the mean absolute difference is above `check.agreement_max_gap` (0.02 nats by default), or is NaN,
 the run stops. The same statistic is logged at every step with a warning when it goes over.
+`loss.mismatch` sets what a failed check does: `stop` (the default), `warn` (go on, train as
+before), or `correct` (go on, and weight every token's loss by the trainer/engine ratio
+`exp(logp_trainer - logp_engine)`, detached, as TRL and OpenRLHF do). `loss.correction` chooses
+`level` (`token`, or `sequence`: the log-ratio summed over the answer), `mode` (`truncate`: clamp
+to `[floor, cap]`; `mask`: weight 0 outside it) and the bounds; the defaults are TRL's (sequence,
+mask, cap 3). In `correct` mode lagged answers take this weight too, in place of the decoupled
+one. IcePop is the token-level mask with floor 0.5 and cap 5.
+
+The mismatch KL `k3 = r - 1 - log r` (r the trainer/engine ratio) is logged per staleness bin
+(`mismatch_kl/0`, `/1`, `/2-3`, `/4-7`, `/8+`, the lag in weight versions) on the forwarded
+answers. `loss.max_staleness` drops answers older than that many versions from the loss. All
+tokens of an answer come from one weight version, so the per-token mask drops whole answers.
+
+## Loss options
+
+The `loss:` section changes the objective; its defaults give the loss above bit for bit
+(`tests/test_loss.py` checks this). With one optimizer step per batch the ratio is 1, so
+`clip_low`/`clip_high` (Clip-Higher) only act on lagged data, and `cispo` and `sapo` give the same
+gradient as `clip` there; they differ once the ratio moves.
+
+| Key | Values | Source |
+|---|---|---|
+| `scale_rewards` | `group` (divide by the group std), `none` | Dr.GRPO, arXiv 2503.20783 |
+| `aggregation` | `token` (all tokens of the step), `sequence` (mean per answer), `prompt` (mean per group), `fixed` (sum / (answers x `rollout.max_new_tokens`)) | TRL, Dr.GRPO |
+| `objective` | `clip`, `cispo` (`cispo_cap`), `sapo` (`sapo_tau_pos`, `sapo_tau_neg`) | arXiv 2506.13585, 2511.20347 |
+| `overlong_buffer`, `overlong_penalty` | soft penalty over the last tokens before the limit | DAPO, arXiv 2503.14476 Eq. 13 |
+| `length_penalty` | reward minus `lambda * tokens`, capped at 1, only in groups with a reward above 0 | prime-rl |
 
 Sampling uses temperature 1.0 with no top-p or top-k, and each request gets its own seed derived
 from the run seed, the step and the prompt index. `model.dtype` is `bf16` by default or `fp16`; in

@@ -26,8 +26,9 @@ and says whether draining is worth it.
 The engine and the trainer can disagree on log-probabilities. The agreement check stops the run
 when the gap is above `check.agreement_max_gap` (0.02 nats), and bf16 on Qwen3-0.6B has been seen
 to exceed it. The trainer already computes log-probs in float32; what is left is bf16 rounding in
-the two forward passes, which code can't remove. Use fp16 (`model.dtype`), or raise the threshold
-knowingly.
+the two forward passes, which code can't remove. Use fp16 (`model.dtype`), raise the threshold
+knowingly, or set `loss.mismatch: correct` to weight the loss instead. The correction is tested
+on CPU only; its effect on a real vLLM run has not been measured.
 
 A lost worker stops the whole run, and there is no recovery short of restarting with `--resume`
 from the last checkpoint (every `cluster.checkpoint_every_steps`, 50 by default). Nothing restarts

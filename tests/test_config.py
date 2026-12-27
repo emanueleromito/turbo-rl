@@ -88,3 +88,35 @@ def test_extra_keys_forbidden():
         Config.model_validate({"run": {"nope": 1}})
     with pytest.raises(ValidationError):
         Config.model_validate({"nope": 1})
+
+
+def test_loss_defaults_and_recipes():
+    lc = Config().loss
+    assert (lc.mismatch, lc.scale_rewards, lc.aggregation, lc.objective) == \
+        ("stop", "group", "token", "clip")
+    assert lc.clip_low is lc.clip_high is lc.max_staleness is None
+    assert (lc.overlong_buffer, lc.length_penalty) == (0, 0.0)
+    recipes = {
+        "dr_grpo": {"scale_rewards": "none", "aggregation": "fixed"},
+        "dapo": {"clip_high": 0.28, "overlong_buffer": 256},
+        "icepop": {"mismatch": "correct",
+                   "correction": {"level": "token", "mode": "mask", "floor": 0.5, "cap": 5.0}},
+        "cispo": {"objective": "cispo"},
+    }
+    for loss in recipes.values():
+        Config.model_validate({"loss": loss})
+
+
+@pytest.mark.parametrize("loss", [
+    {"correction": {"floor": 3.0, "cap": 3.0}},
+    {"correction": {"mode": "mask", "floor": None, "cap": None}},
+    {"clip_high": -0.1},
+    {"overlong_buffer": 1024},  # not below rollout.max_new_tokens
+    {"length_penalty": -1.0},
+    {"max_staleness": -1},
+    {"mismatch": "ignore"},
+    {"nope": 1},
+])
+def test_bad_loss_settings(loss):
+    with pytest.raises(ValidationError):
+        Config.model_validate({"loss": loss})

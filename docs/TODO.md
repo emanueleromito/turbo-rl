@@ -15,17 +15,17 @@
 
 ## Roadmap: features other frameworks have
 
-Ordered by how much they would help someone with a small GPU budget. None of these is built.
+Ordered by how much they would help someone with a small GPU budget.
 
-- [ ] Importance-sampling correction for the engine/trainer mismatch, truncated or masked (TIS,
-      MIS). TRL turns it on by default; OpenRLHF has it too.
+- [x] Importance-sampling correction for the engine/trainer mismatch, truncated or masked (TIS,
+      MIS): `loss.mismatch: correct` and `loss.correction`.
 - [ ] Dynamic sampling: refill the batch when groups with zero advantage are dropped, so every
       step trains on a full batch (DAPO; OpenRLHF, NeMo-RL, prime-rl
       `constant_trainer_batch_size`).
-- [ ] Loss variants: Dr.GRPO, DAPO Clip-Higher and overlong shaping, CISPO, SAPO, an IPO trust
-      region, IcePop, MaxRL, prompt-mean aggregation, a length penalty (TRL, NeMo-RL, prime-rl).
-- [ ] Staleness per token: record it, log the mismatch KL per staleness bin, mask what is too old
-      (prime-rl `max_staleness`).
+- [x] Loss variants: Dr.GRPO, DAPO Clip-Higher and overlong shaping, CISPO, SAPO, IcePop,
+      prompt-mean aggregation, a length penalty (`loss:`). Not built: an IPO trust region, MaxRL.
+- [x] Staleness per token: mismatch KL per staleness bin, `loss.max_staleness`. An answer has one
+      weight version, so the mask drops whole answers.
 - [ ] A pass-rate curriculum: a pool of problems by difficulty, admission gates, and the state
       kept in checkpoints (prime-rl). Fixed difficulty per task is built (`tasks.difficulty`).
 - [ ] Exact resume of the data position, queues and curriculum; asynchronous DCP checkpoints;
