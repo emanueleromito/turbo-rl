@@ -2,6 +2,11 @@
 
 Before the first update, the agreement check compares engine and trainer log-probabilities and
 stops the run above `check.agreement_max_gap`.
+
+Checkpoints hold named states (trainer, sampler, selector, scheduler, rng); a new component adds
+its own name. A lost worker raises WorkerLost; with `cluster.max_restarts` the run relaunches the
+workers and goes on from the last checkpoint. With `control.enabled`, commands from the control
+API (control.py) apply between steps.
 """
 
 from __future__ import annotations
@@ -20,8 +25,11 @@ import torch
 import yaml
 
 from turbo_rl.buffer import lagged_token_share
-from turbo_rl.cluster.checkpoint import load_checkpoint, save_checkpoint
+from turbo_rl.cluster.checkpoint import Checkpointer, load_checkpoint
+from turbo_rl.cluster.transport import WorkerLost
+from turbo_rl.control import Control, check_token
 from turbo_rl.eval import eval_sets, evaluate, split_means
+from turbo_rl.loggers import check_available, make_logger
 from turbo_rl.profiler.events import EventRecorder
 from turbo_rl.profiler.nvml import NvmlSampler
 from turbo_rl.profiler.summary import nvml_summary, run_summary, write_json
@@ -31,15 +39,21 @@ from turbo_rl.scheduler import CarryoverScheduler, StrictScheduler, request_seed
 from turbo_rl.selector import Selector
 from turbo_rl.tasks.base import TrainSampler, eval_seeds
 from turbo_rl.trainer.ddp import Trainer, _gaps
-from turbo_rl.wandb_log import WandbLogger, check_available
 
 SLOT_PERIOD_S = 0.1
+PAUSE_POLL_S = 0.1
+LOST_WAIT_S = 5.0  # after an error, how long to wait for the hub to see a lost worker
 
 
 def check_implemented(cfg) -> None:
     """Fail at start for settings that cannot run."""
-    if cfg.logging.wandb:
-        check_available()
+    check_available(cfg)
+    if cfg.control.enabled:
+        check_token()
+    if cfg.cluster.keep_checkpoints < 1:
+        raise ValueError("cluster.keep_checkpoints must be >= 1")
+    if cfg.cluster.max_restarts < 0:
+        raise ValueError("cluster.max_restarts must be >= 0")
     if cfg.mode == "carryover" and not (cfg.model.lora.enabled or cfg.train.carryover_drain):
         raise ValueError("mode carryover needs model.lora.enabled or train.carryover_drain: "
                          "running answers finish on the weights they started with")
@@ -231,7 +245,49 @@ def _save_final(trainer, path: Path) -> None:
     model.save_pretrained(path)
 
 
-async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=None) -> dict:
+def _load_states(states: dict, saved: dict) -> None:
+    """Load each named state the checkpoint has; a name it lacks keeps its fresh state."""
+    for name, obj in states.items():
+        if obj is not None and saved.get(name) is not None:
+            obj.load_state_dict(saved[name])
+
+
+def _apply(cfg, trainer, changes: dict) -> None:
+    """Config changes from the control API (keys checked in control.KEYS)."""
+    for key, value in changes.items():
+        section, name = key.split(".")
+        setattr(getattr(cfg, section), name, value)
+        if key == "train.learning_rate":
+            trainer.set_learning_rate(value)
+
+
+async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bool) -> bool:
+    """Apply the control commands that came in during the step; hold here while paused.
+    Returns whether a checkpoint of `step` exists now."""
+    control.step = step
+    paused = False
+    while True:
+        changes = control.take_sets()
+        if changes:
+            _apply(cfg, trainer, changes)
+            control.applied(step, changes)
+        if control.take_checkpoint():
+            if not saved:
+                checkpoint(step)
+                saved = True
+            control.log(step, "checkpoint")
+        if control.stop or not control.paused:
+            if paused:
+                control.log(step, "resume")
+            return saved
+        if not paused:
+            paused = True
+            control.log(step, "pause")
+        await asyncio.sleep(PAUSE_POLL_S)
+
+
+async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=None,
+                 control=None) -> dict:
     source = make_source(cfg)
     tasks = train_tasks(cfg, source)
     seed = cfg.tasks.problem_seed if cfg.tasks.problem_seed is not None else cfg.run.seed
@@ -247,6 +303,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
     guards = make_guards(cfg.rewards, cfg.rollout.max_new_tokens)
     tokenizer = load_tokenizer(cfg)
     pool = engine = scheduler = None
+    ckpt = Checkpointer(run_dir, cfg.cluster.keep_checkpoints, cfg.cluster.async_checkpoint)
     try:
         pool = RewardPool(source, cfg.rewards.timeout_seconds, "answer_tag" in cfg.rewards.guards)
         engine, trainer = make_backends(cfg, tokenizer)
@@ -265,21 +322,42 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
 
         steps_path, eval_path = run_dir / "steps.jsonl", run_dir / "eval.jsonl"
         records, evals, first = [], {}, 1
+        # Named states each checkpoint holds besides the trainer's: {name: object with
+        # state_dict and load_state_dict}. The data states load before the scheduler is built,
+        # which starts reading the sampler where it stands.
+        states = {"sampler": sampler, "selector": selector}
         if saved:
             first = saved["step"] + 1
             records = _keep_until(steps_path, saved["step"])
             rows = _keep_until(eval_path, saved["step"])
             evals = {k: split_means([r for r in rows if r["step"] == k])
                      for k in sorted({r["step"] for r in rows})}
-            sampler.load_state_dict(saved["sampler"])
-            if selector:
-                selector.load_state_dict(saved["selector"])
+            _load_states(states, saved)
         kind = CarryoverScheduler if cfg.mode == "carryover" else StrictScheduler
         scheduler = kind(cfg, engine, trainer, iter(sampler), partial(score_group, pool, guards))
+        states["scheduler"] = scheduler
         if saved:
-            scheduler.load_state_dict(saved["scheduler"])
+            _load_states({"scheduler": scheduler}, saved)
             _set_rng_state(saved["rng"])
-        for step in range(first, cfg.run.steps + 1):
+
+        def checkpoint(step: int) -> None:
+            ckpt.save(step, {
+                "step": step, "trainer": trainer.state_dict(),
+                **{name: obj.state_dict() for name, obj in states.items() if obj is not None},
+                "rng": _rng_state(), "elapsed_s": time.monotonic() - t_start, **counters()})
+
+        async def run_eval(step: int) -> None:
+            # between steps nothing loads new weights: the whole eval runs on this version
+            rows = await evaluate(cfg, engine, pool, sets, step, scheduler.engine_version)
+            _append(eval_path, [{**r, "rerun": False} for r in rows])
+            evals[step] = split_means(rows)
+            if log:
+                log.eval(step, evals[step])
+
+        if cfg.eval.at_start and not saved:
+            await run_eval(0)
+        step, stopped = first, None
+        while step <= cfg.run.steps:  # run.steps may change through the control API
             result, metrics = await _run_step(scheduler, engine, step)
             if selector:
                 for grp in result.groups:
@@ -289,35 +367,59 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             _append(steps_path, records[-1:])
             if log:
                 log.step(records[-1])
-            if step == cfg.run.steps and cfg.mode == "carryover":
+            last = step == cfg.run.steps
+            if last and cfg.mode == "carryover":
                 await scheduler.drain()
-            if step % cfg.eval.every_steps == 0 or step == cfg.run.steps:
-                rows = await evaluate(cfg, engine, pool, sets, step)
-                _append(eval_path, [{**r, "rerun": False} for r in rows])
-                evals[step] = split_means(rows)
-                if log:
-                    log.eval(step, evals[step])
-            if step % cfg.cluster.checkpoint_every_steps == 0:
-                save_checkpoint(run_dir, step, {
-                    "step": step, "trainer": trainer.state_dict(),
-                    "scheduler": scheduler.state_dict(), "sampler": sampler.state_dict(),
-                    "selector": selector.state_dict() if selector else None,
-                    "rng": _rng_state(), "elapsed_s": time.monotonic() - t_start, **counters()})
-        if cfg.run.save_final:
+            if step % cfg.eval.every_steps == 0 or last:
+                await run_eval(step)
+            done = step % cfg.cluster.checkpoint_every_steps == 0
+            if done:
+                checkpoint(step)
+            if control:
+                done = await _between_steps(control, cfg, trainer, step, checkpoint, done)
+                if control.stop:
+                    if not done:
+                        checkpoint(step)
+                    control.log(step, "stop")
+                    stopped = step
+                    break
+            step += 1
+        ckpt.wait()
+        if cfg.run.save_final and stopped is None:  # a stopped run is resumed, not final
             _save_final(trainer, run_dir / "final")
             tokenizer.save_pretrained(run_dir / "final")
         rewards = [r["reward_mean"] for r in records[-20:]]
         return {"metrics": records, "n_gpus": getattr(engine, "world", 1), "startup_s": startup_s,
                 "agreement_check_gap": start_gap,
-                "reward_mean_last20": sum(rewards) / len(rewards), **counters(),
-                "problem_seed": seed, "train_tasks": tasks, "eval_accuracy": evals}
+                "reward_mean_last20": sum(rewards) / len(rewards) if rewards else None,
+                **counters(), "stopped_at_step": stopped, "problem_seed": seed,
+                "train_tasks": tasks,
+                "eval_accuracy": evals}
+    except Exception as e:
+        hub = getattr(engine, "hub", None)
+        if not isinstance(e, WorkerLost) and hub is not None and hub.wait_lost(LOST_WAIT_S):
+            raise WorkerLost(hub.error) from e  # a rank failed because its peer is gone
+        raise
     finally:
-        if scheduler:
-            scheduler.close()
-        if hasattr(engine, "close"):
-            engine.close()
-        if pool:
-            pool.close()
+        try:
+            ckpt.close()
+        finally:
+            if scheduler:
+                scheduler.close()
+            if hasattr(engine, "close"):
+                engine.close()
+            if pool:
+                pool.close()
+
+
+def _fresh_files(run_dir: Path) -> None:
+    """Empty the record files and drop the checkpoints of an earlier run under this dir."""
+    for name in ("steps.jsonl", "eval.jsonl"):
+        (run_dir / name).write_text("", encoding="utf-8")
+    for name in ("events.jsonl", "control.jsonl"):
+        (run_dir / name).unlink(missing_ok=True)
+    for old in (run_dir / "checkpoints").glob("step_*.pt"):
+        old.unlink()
 
 
 def train(cfg, resume=None) -> Path:
@@ -335,24 +437,38 @@ def train(cfg, resume=None) -> Path:
     run_dir = Path(cfg.run.output_dir) / cfg.run.name
     run_dir.mkdir(parents=True, exist_ok=True)
     if saved is None:
-        for name in ("steps.jsonl", "eval.jsonl"):
-            (run_dir / name).write_text("", encoding="utf-8")
-        (run_dir / "events.jsonl").unlink(missing_ok=True)
-        for old in (run_dir / "checkpoints").glob("step_*.pt"):  # of an earlier run
-            old.unlink()
+        _fresh_files(run_dir)
     (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg.model_dump(), sort_keys=False),
                                          encoding="utf-8")
-    log = WandbLogger(cfg, run_dir) if cfg.logging.wandb else None
+    log = make_logger(cfg, run_dir)
+    control = None
     nvml = NvmlSampler(run_dir / "gpu.jsonl")
     nvml.start(elapsed)
+    restarts = []
     try:
-        out = asyncio.run(_train(cfg, run_dir, t_start, saved, log))
+        control = Control(cfg, run_dir) if cfg.control.enabled else None
+        while True:
+            try:
+                out = asyncio.run(_train(cfg, run_dir, t_start, saved, log, control))
+                break
+            except WorkerLost as e:
+                if len(restarts) >= cfg.cluster.max_restarts:
+                    raise
+                saved = load_checkpoint(run_dir)
+                at = saved["step"] if saved else 0
+                restarts.append({"after_step": at, "error": str(e)})
+                warnings.warn(f"{e}; restart {len(restarts)} of {cfg.cluster.max_restarts}, "
+                              f"from {'step ' + str(at) if saved else 'the start'}")
+                if saved is None:
+                    _fresh_files(run_dir)
     except BaseException:
         if log:
             log.finish()
         raise
     finally:
         samples = nvml.stop()
+        if control:
+            control.close()
     wall = time.monotonic() - t_start
     n_gpus = out.pop("n_gpus") if torch.cuda.is_available() else 0
     seeds = eval_seeds(cfg.eval.seeds_per_task)
@@ -360,6 +476,7 @@ def train(cfg, resume=None) -> Path:
         **run_summary(out.pop("metrics"), n_gpus, wall, count_params(cfg),
                       cfg.model.lora.enabled, cfg.logging.gpu_peak_tflops),
         **out,
+        "restarts": restarts,
         "seeds": {"run": cfg.run.seed, "problems": out["problem_seed"],
                   "eval_first": seeds[0] if seeds else None,
                   "eval_last": seeds[-1] if seeds else None},

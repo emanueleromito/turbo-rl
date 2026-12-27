@@ -40,6 +40,7 @@ The command uses every GPU it can see. The run writes everything into `runs/<run
 | `events.jsonl` | When each GPU started and stopped generating, training and syncing |
 | `summary.json` | Totals for the run, package versions and the agreement check result |
 | `checkpoints/` | Training state every `cluster.checkpoint_every_steps` steps |
+| `control.jsonl` | Commands from `turbo-rl ctl`, with `control.enabled` |
 | `final/` | The trained model and tokenizer, unless `run.save_final` is false |
 
 Before the first update the run checks that the engine and the trainer agree on the
@@ -98,7 +99,32 @@ A stopped run can go on from its last checkpoint:
     turbo-rl train configs/my_run.yaml --resume runs/my_run
 
 The steps after the checkpoint are run again and their old records are dropped, so the logs read
-as if the run had never stopped.
+as if the run had never stopped. Problems, queues and random state are restored, so a resumed run
+trains on the same problems as one that never stopped.
+
+On several GPUs, `cluster.max_restarts: 2` lets the run start new workers and resume on its own
+when one is lost. Keep more than one checkpoint (`cluster.keep_checkpoints: 2`) if the disk is
+not reliable: a damaged newest file is skipped.
+
+## Controlling a running run
+
+Set a token and turn the API on:
+
+    export TURBO_RL_TOKEN=$(python -c "import secrets; print(secrets.token_hex(16))")
+    # in the config: control: {enabled: true}
+
+Then, from another shell with the same token:
+
+    turbo-rl ctl runs/my_run status
+    turbo-rl ctl runs/my_run pause
+    turbo-rl ctl runs/my_run resume
+    turbo-rl ctl runs/my_run set train.learning_rate=5e-6 eval.every_steps=25
+    turbo-rl ctl runs/my_run checkpoint
+    turbo-rl ctl runs/my_run stop
+
+`stop` writes a checkpoint after the current step and ends the run without saving `final/`;
+`--resume` goes on from there. A changed learning rate is kept in the checkpoint; the other
+changed keys are not, so give them in the config when you resume.
 
 ## More GPUs and machines
 

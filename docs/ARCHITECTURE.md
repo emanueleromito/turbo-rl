@@ -112,9 +112,17 @@ the step counter and the weight version all live in the controller.
 same package and model path on every machine), `slurm` (via `srun`) or `external`: then the
 controller starts no workers and waits for `cluster.workers` of them, started by another tool
 (Modal, Kubernetes, by hand) with `turbo-rl worker` and the same `TURBO_RL_TOKEN`. A lost worker stops the
-run. A checkpoint with weights, optimizer, queues, random state and step is written every
-`cluster.checkpoint_every_steps` steps, and `turbo-rl train <config> --resume <run_dir>` picks up
-from it. Each worker profiles locally; the controller merges the logs after correcting timestamps
+run; with `cluster.max_restarts` above 0 the controller starts new workers and goes on from the
+last checkpoint, up to that many times (`restarts` in `summary.json`).
+
+A checkpoint is written every `cluster.checkpoint_every_steps` steps, and
+`turbo-rl train <config> --resume <run_dir>` picks up from it. It is a dict of named states:
+`trainer` (weights, optimizer, lr schedule), `sampler` (data position), `selector`, `scheduler`
+(long queue and open prompts), `rng`, plus the step and counters. A new component adds its own
+name; a loader skips names it does not know. Files are written to a temporary name and renamed,
+so a crash leaves the previous one whole; `load_checkpoint` skips a file that does not load and
+takes the one before. `cluster.keep_checkpoints` (1) sets how many are kept, and
+`cluster.async_checkpoint` writes them in a background thread from a CPU copy. Each worker profiles locally; the controller merges the logs after correcting timestamps
 with a clock offset measured at start.
 
 With full fine-tuning the gradient exchange is limited by the network, so LoRA is the fallback on
@@ -185,7 +193,11 @@ timeout or a checker error scores 0 and is counted.
 
 Every `eval.every_steps` steps (50) and at the end of the run, the model is evaluated with greedy
 decoding on `eval.seeds_per_task` evaluation seeds (100) for each training and held-out task, and
-on each benchmark, per language.
+on each benchmark, per language. Evaluation runs between steps, when nothing loads new weights,
+so all of one evaluation comes from one weight version; `eval.jsonl` records it as
+`weight_version` (the engine's version, which can be behind the trainer's in carry-over mode).
+`eval.at_start: true` also evaluates the base model (version 0) before the first step, as
+step 0.
 
 ## Measurement
 
@@ -209,8 +221,22 @@ useful work.
 | Trained tokens per second per GPU | In `summary.json` |
 | Model FLOP/s and MFU | 2N FLOPs per generated token and 6N per trained token (4N with LoRA), N the parameter count, attention left out, so a lower bound; MFU needs `logging.gpu_peak_tflops` |
 
-With `logging.wandb: true` the step and evaluation logs are also sent to Weights & Biases; a
-resumed run continues the same W&B run.
+`steps.jsonl` and `eval.jsonl` are written as each step and evaluation finishes, so
+`tail -f` follows a run. `loggers.py` mirrors them to Weights & Biases (`logging.wandb`),
+TensorBoard (`logging.tensorboard`, under `<run_dir>/tensorboard`) and MLflow (`logging.mlflow`,
+`logging.mlflow_tracking_uri`, `logging.mlflow_experiment`). Each is an optional extra
+(`pip install 'turbo-rl[tensorboard]'`, `[mlflow]`, `[wandb]`) and fails at start if missing. A
+resumed run continues the same W&B and MLflow run.
+
+## Live control
+
+With `control.enabled: true` the controller serves a small HTTP API (`control.py`) on
+`control.host` (127.0.0.1) and `control.port` (0: any free port), and writes the address to
+`<run_dir>/control.json`. Every request needs `TURBO_RL_TOKEN` as a bearer token.
+`turbo-rl ctl <run_dir> <command>` sends one: `status`, `pause`, `resume`, `checkpoint`, `stop`
+(checkpoint, then end the run) and `set key=value ...`. `set` takes only `train.learning_rate`,
+`eval.every_steps`, `cluster.checkpoint_every_steps` and `run.steps`. Commands act between
+steps, never inside one, and each is logged to `control.jsonl`.
 
 `turbo-rl profile -- <command>` wraps any other command, a TRL run for example, with the same NVML
 sampler and wall clock, so baselines are measured with the same instrument.

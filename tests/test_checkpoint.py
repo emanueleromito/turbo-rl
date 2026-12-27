@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from turbo_rl.cluster import checkpoint
-from turbo_rl.cluster.checkpoint import load_checkpoint, save_checkpoint
+from turbo_rl.cluster.checkpoint import Checkpointer, load_checkpoint, save_checkpoint
 
 
 def test_round_trip(tmp_path):
@@ -45,3 +45,38 @@ def test_crash_while_saving_keeps_the_old_one(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         save_checkpoint(tmp_path, 2, {"step": 2})
     assert load_checkpoint(tmp_path) == {"step": 1}
+
+
+def test_keep_and_fall_back_over_a_damaged_newest(tmp_path):
+    for step in (1, 2, 3):
+        save_checkpoint(tmp_path, step, {"step": step}, keep=2)
+    names = sorted(p.name for p in (tmp_path / "checkpoints").glob("*.pt"))
+    assert names == ["step_00000002.pt", "step_00000003.pt"]
+    (tmp_path / "checkpoints" / "step_00000003.pt").write_bytes(b"damaged")
+    with pytest.warns(UserWarning, match="step_00000003.pt"):
+        assert load_checkpoint(tmp_path) == {"step": 2}
+
+
+def test_background_checkpointer(tmp_path):
+    t = torch.ones(3)
+    ckpt = Checkpointer(tmp_path, keep=1, background=True)
+    ckpt.save(1, {"step": 1, "w": t})
+    t += 1  # training goes on: the write holds a copy
+    ckpt.save(2, {"step": 2, "w": t})
+    ckpt.close()
+    out = load_checkpoint(tmp_path)
+    assert out["step"] == 2 and torch.equal(out["w"], torch.full((3,), 2.0))
+    assert len(list((tmp_path / "checkpoints").glob("*.pt"))) == 1
+    with pytest.raises(ValueError):
+        Checkpointer(tmp_path, keep=0)
+
+
+def test_background_write_error_is_raised(tmp_path, monkeypatch):
+    def fail(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(checkpoint, "save_checkpoint", fail)
+    ckpt = Checkpointer(tmp_path, background=True)
+    ckpt.save(1, {"step": 1})
+    with pytest.raises(OSError, match="disk full"):
+        ckpt.close()

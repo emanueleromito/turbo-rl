@@ -29,11 +29,23 @@ to exceed it. The trainer already computes log-probs in float32; what is left is
 the two forward passes, which code can't remove. Use fp16 (`model.dtype`), or raise the threshold
 knowingly.
 
-A lost worker stops the whole run, and there is no recovery short of restarting with `--resume`
-from the last checkpoint (every `cluster.checkpoint_every_steps`, 50 by default). Nothing restarts
-lost workers on its own. With full fine-tuning across machines, gradient exchange depends on
+A lost worker stops the whole run. With `cluster.max_restarts` the controller starts all
+workers again and resumes from the last checkpoint (every `cluster.checkpoint_every_steps`, 50 by
+default), so the steps since then are trained again. The default is 0: no restart. It restarts
+the whole set of workers, not the lost one, and does not wait for a machine to come back: on
+`ssh` or `slurm` the same hosts must still be reachable. A W&B run receives the repeated steps a
+second time. Checkpoints are stored on the run dir's disk only; S3 or GCS is not built. With full
+fine-tuning across machines, gradient exchange depends on
 network speed, so LoRA is the better choice on slow links; that is the nature of exchanging full
 gradients and can't be fixed here.
+
+In carry-over mode a checkpoint does not hold answers already generated and waiting in the
+buffer: their prompts go back in the queue and are generated again after a resume, so a resumed
+carry-over run can differ from one that never stopped. Strict mode resumes exactly.
+
+The control API changes config keys from the next step on. `set run.steps` to a step already
+passed ends the run after the current step, without the final evaluation. Keys other than
+`train.learning_rate` are not stored in the checkpoint.
 
 The two-machine path has been tested on one machine only (workers over loopback, with fake `ssh`,
 `srun` and `scontrol`). The Modal arm for two real machines is written but has not run.

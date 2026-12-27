@@ -238,6 +238,9 @@ class Worker:
         self.trainer.load_state_dict(state)
         return self.trainer.version
 
+    def op_set_learning_rate(self, lr: float) -> None:
+        self.trainer.set_learning_rate(lr)
+
     def op_save_pretrained(self, path: str) -> None:
         from turbo_rl.controller import _save_final
 

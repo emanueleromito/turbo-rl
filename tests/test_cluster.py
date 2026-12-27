@@ -398,6 +398,36 @@ def test_train_and_resume_through_the_controller(tmp_path, model_dir, monkeypatc
     assert len(pids) == 8 and not any(_alive(p) for p in pids)
 
 
+def test_killed_worker_restarts_the_run(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)  # two workers, on the CPU
+    clusters, make = [], launcher.make_cluster
+    monkeypatch.setattr(launcher, "make_cluster",
+                        lambda *a: clusters.append(make(*a)) or clusters[-1])
+    cfg = _config(tmp_path, model_dir, checkpoint_every_steps=2, max_restarts=1)
+    cfg.run.save_final, cfg.eval.seeds_per_task, cfg.check.agreement_samples = False, 0, 8
+    cfg.tasks.items_per_task = 8
+    run_step, killed = controller.StrictScheduler.run_step, []
+
+    async def kill_at_3(self, step, rec):
+        if step == 3 and not killed:
+            killed.append(self.engine.hub.peers[1].info["pid"])
+            os.kill(killed[0], signal.SIGTERM)
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", kill_at_3)
+    with pytest.warns(UserWarning, match="lost a worker.*restart 1 of 1, from step 2"):
+        run = controller.train(cfg)
+    steps = [json.loads(x) for x in open(run / "steps.jsonl", encoding="utf-8")]
+    assert [s["step"] for s in steps] == [1, 2, 3]
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert [r["after_step"] for r in summary["restarts"]] == [2]
+    assert len(clusters) == 2
+    pids = [p.info["pid"] for engine, _ in clusters for p in engine.hub.peers]
+    assert not any(_alive(p) for p in pids)
+
+
 # -- launchers with fake ssh and Slurm tools ---------------------------------------------------
 
 def _bash():

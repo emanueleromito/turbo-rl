@@ -64,6 +64,40 @@ def worker(
     run_worker(controller, gpu)
 
 
+@app.command()
+def ctl(
+    run_dir: Path,
+    command: str = typer.Argument(..., help="status, pause, resume, checkpoint, stop or set."),
+    args: list[str] = typer.Argument(None, help="For set: key=value pairs."),
+) -> None:
+    """Send a command to a running training (needs control.enabled and TURBO_RL_TOKEN)."""
+    from turbo_rl.control import request
+
+    def value(text: str):
+        try:  # JSON numbers, true/false; YAML would read 2e-4 as a string
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return text
+
+    body = None
+    if command == "set":
+        if not args or any("=" not in a for a in args):
+            typer.echo("turbo-rl ctl: set needs key=value pairs", err=True)
+            raise typer.Exit(2)
+        body = {k: value(v) for k, v in (a.split("=", 1) for a in args)}
+    elif args:
+        typer.echo(f"turbo-rl ctl: {command} takes no arguments", err=True)
+        raise typer.Exit(2)
+    try:
+        status, reply = request(run_dir, command, body)
+    except (FileNotFoundError, ValueError, OSError) as e:
+        typer.echo(f"turbo-rl ctl: {e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(json.dumps(reply))
+    if status != 200:
+        raise typer.Exit(1)
+
+
 def _time_to_target(run_dir: Path, target: float) -> float | None:
     """Seconds until the 20-step mean training reward first reaches `target`."""
     lines = (run_dir / "steps.jsonl").read_text(encoding="utf-8").splitlines()

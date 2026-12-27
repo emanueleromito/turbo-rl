@@ -29,6 +29,8 @@ dependencies = [
 #   uv pip install -e ../rlvr-taskgen
 tasks = []
 wandb = ["wandb"]
+tensorboard = ["tensorboard"]
+mlflow = ["mlflow"]
 report = ["matplotlib"]
 trl = ["trl==1.20.0"]
 dev = ["pytest", "ruff"]

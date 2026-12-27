@@ -15,7 +15,7 @@
 
 ## Roadmap: features other frameworks have
 
-Ordered by how much they would help someone with a small GPU budget. None of these is built.
+Ordered by how much they would help someone with a small GPU budget. Ticked lines are built.
 
 - [ ] Importance-sampling correction for the engine/trainer mismatch, truncated or masked (TIS,
       MIS). TRL turns it on by default; OpenRLHF has it too.
@@ -28,14 +28,20 @@ Ordered by how much they would help someone with a small GPU budget. None of the
       (prime-rl `max_staleness`).
 - [ ] A pass-rate curriculum: a pool of problems by difficulty, admission gates, and the state
       kept in checkpoints (prime-rl). Fixed difficulty per task is built (`tasks.difficulty`).
-- [ ] Exact resume of the data position, queues and curriculum; asynchronous DCP checkpoints;
-      skipping incomplete checkpoints; S3 or GCS storage; restarting lost workers on their own
-      (prime-rl).
-- [ ] More logging back ends: TensorBoard, MLflow, SwanLab, a `metrics.jsonl` monitor, a dashboard
-      with a token trace viewer, heartbeats (verl, prime-rl). W&B is built.
-- [ ] Online evaluation pinned to one policy version, with the base model evaluated first
-      (prime-rl).
-- [ ] A live control API: pause, resume, change the config, checkpoint on demand (prime-rl).
+- [x] Exact resume of the data position, queues and random state, as named states in the
+      checkpoint; skipping incomplete or damaged checkpoints (`cluster.keep_checkpoints`);
+      checkpoints written in the background (`cluster.async_checkpoint`, a CPU copy, not DCP);
+      restarting lost workers (`cluster.max_restarts`).
+- [ ] Still open from the line above: S3 or GCS storage; keeping buffered carry-over answers in
+      the checkpoint (they are generated again); sharded DCP checkpoints.
+- [x] TensorBoard and MLflow logging (`logging.tensorboard`, `logging.mlflow`). `steps.jsonl`
+      and `eval.jsonl` are the jsonl monitor.
+- [ ] SwanLab, a static HTML report, a dashboard with a token trace viewer, heartbeats (verl,
+      prime-rl).
+- [x] Evaluation pinned to one weight version, recorded in `eval.jsonl`; `eval.at_start`
+      evaluates the base model first.
+- [x] A live control API: pause, resume, checkpoint, stop, change whitelisted keys
+      (`control.enabled`, `turbo-rl ctl`).
 - [ ] Disaggregated placement as an option: separate prefill and decode, a router, several engine
       replicas (prime-rl, verl, slime).
 - [ ] Mixture-of-experts models: expert and context parallelism, FP8, offloading, Megatron

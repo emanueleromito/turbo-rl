@@ -281,3 +281,58 @@ def test_eval_languages_narrows_eval_only(tmp_path, model_dir):
     sets = eval_sets(cfg, source, ["add", "sub"])
     assert {s: len(p) for s, _, p in sets} == {s: n // 2 for s, n in full.items()}
     assert {p.language for _, _, ps in sets for p in ps} == {"it"}
+
+
+def test_lost_worker_restarts_from_the_last_checkpoint(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+    from turbo_rl.cluster.transport import WorkerLost
+
+    base = _config(tmp_path, model_dir)
+    keys = {"run": {"steps": 5}, "cluster": {"checkpoint_every_steps": 2, "max_restarts": 1}}
+
+    def score(pool, guards, group):
+        for r in group:
+            r.reward = float(r.token_ids[0] % 2)
+
+    monkeypatch.setattr(controller, "score_group", score)
+    whole, cut = _edit(base, "whole", **keys), _edit(base, "cut", **keys)
+    assert runner.invoke(app, ["train", str(whole)], catch_exceptions=False).exit_code == 0
+
+    run_step, lost = controller.StrictScheduler.run_step, []
+
+    async def dies_once(self, step, rec):
+        if step == 4 and not lost:
+            lost.append(step)
+            raise WorkerLost("lost a worker: simulated")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", dies_once)
+    with pytest.warns(UserWarning, match="restart 1 of 1, from step 2"):
+        assert runner.invoke(app, ["train", str(cut)], catch_exceptions=False).exit_code == 0
+    runs = tmp_path / "runs"
+    same = ("prompts", "reward_mean", "loss", "weight_version")
+    after, ref = _lines(runs / "cut" / "steps.jsonl"), _lines(runs / "whole" / "steps.jsonl")
+    assert [[s[k] for k in same] for s in after] == [[s[k] for k in same] for s in ref]
+    a, b = _weights(runs / "whole"), _weights(runs / "cut")
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    summary = json.loads((runs / "cut" / "summary.json").read_text(encoding="utf-8"))
+    assert summary["restarts"] == [{"after_step": 2, "error": "lost a worker: simulated"}]
+
+    lost.clear()  # without restarts the error ends the run
+    none = _edit(base, "none", run={"steps": 5}, cluster={"checkpoint_every_steps": 2})
+    res = runner.invoke(app, ["train", str(none)])
+    assert isinstance(res.exception, WorkerLost)
+
+
+def test_eval_at_start_and_weight_versions(tmp_path, model_dir):
+    path = _edit(_config(tmp_path, model_dir), "start", run={"steps": 2, "save_final": False},
+                 eval={"at_start": True})
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "start"
+    rows = _lines(run / "eval.jsonl")
+    assert sorted({r["step"] for r in rows}) == [0, 2]
+    assert {r["weight_version"] for r in rows if r["step"] == 0} == {0}
+    later = {r["weight_version"] for r in rows if r["step"] == 2}
+    assert len(later) == 1 and isinstance(later.pop(), int)
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert set(summary["eval_accuracy"]) == {"0", "2"}

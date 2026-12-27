@@ -101,6 +101,7 @@ class EvalConfig(_Model):
     benchmarks: list[str] = []  # JSONL files (tasks/jsonl.py format)
     max_new_tokens: int | None = None  # None = rollout.max_new_tokens
     languages: list[str] | None = None  # None = tasks.languages
+    at_start: bool = False  # also evaluate the base model (version 0) before the first step
 
 
 class CheckConfig(_Model):
@@ -113,6 +114,10 @@ class LoggingConfig(_Model):
     wandb_project: str = "turbo-rl"
     wandb_entity: str | None = None
     wandb_mode: Literal["online", "offline"] = "online"
+    tensorboard: bool = False  # event files under <run_dir>/tensorboard
+    mlflow: bool = False
+    mlflow_tracking_uri: str | None = None  # None = MLflow's own default
+    mlflow_experiment: str = "turbo-rl"
     # one GPU's dense peak TFLOP/s for model.dtype, from its datasheet: summary.json then has `mfu`
     gpu_peak_tflops: float | None = None
 
@@ -124,6 +129,17 @@ class ClusterConfig(_Model):
     workers: int | None = None  # external only: how many workers to wait for
     controller_port: int = 5555
     checkpoint_every_steps: int = 50
+    keep_checkpoints: int = 1  # newest files kept; 2 or more lets a resume skip a damaged one
+    async_checkpoint: bool = False  # copy the state to the CPU, write it in a thread
+    # relaunch the workers and resume from the last checkpoint when one is lost, this many times
+    max_restarts: int = 0
+
+
+class ControlConfig(_Model):
+    """Local HTTP endpoint for pause, resume, checkpoint, stop and a few config keys."""
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 0  # 0 = any free port; the one taken is written to <run_dir>/control.json
 
 
 class Config(_Model):
@@ -138,6 +154,7 @@ class Config(_Model):
     check: CheckConfig = CheckConfig()
     logging: LoggingConfig = LoggingConfig()
     cluster: ClusterConfig = ClusterConfig()
+    control: ControlConfig = ControlConfig()
 
     @model_validator(mode="after")
     def _resolve(self) -> Config:

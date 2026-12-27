@@ -264,3 +264,11 @@ class Trainer:
         self.version = state["version"]
         self.loss_scale = state.get("loss_scale", self.loss_scale)
         self._reset()
+
+    def set_learning_rate(self, lr: float) -> None:
+        """Change the base learning rate between steps; the warm-up factor still applies."""
+        for group, base in zip(self.opt.param_groups, self.sched.base_lrs):
+            group["lr"] = group["lr"] * lr / base
+            group["initial_lr"] = lr
+        self.sched.base_lrs = [lr] * len(self.sched.base_lrs)
+        self.sched._last_lr = [g["lr"] for g in self.opt.param_groups]

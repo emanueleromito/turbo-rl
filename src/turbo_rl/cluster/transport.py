@@ -32,6 +32,10 @@ _TENSOR, _TUPLE, _PROBLEM, _ROLLOUT = 1, 2, 3, 4
 _DATACLASSES = {Problem: _PROBLEM, Rollout: _ROLLOUT}
 
 
+class WorkerLost(RuntimeError):
+    """A worker exited or went silent. The controller may restart the run from a checkpoint."""
+
+
 def pack(obj) -> list[bytes]:
     """msgpack header, then one raw buffer per tensor."""
     frames: list[bytes] = [b""]
@@ -204,6 +208,7 @@ class Hub(_SocketThread):
         self.token, self.world, self.timeout_s = token, world, timeout_s
         self.poll_processes = poll_processes
         self.error: str | None = None
+        self.lost = False  # the error is a lost worker: a restart may help
         self.peers: list[Peer] = []  # in rank order once `wait_for_workers` returns
         self._by_id: dict[bytes, Peer] = {}
         self._calls: dict[int, tuple[Peer, Future]] = {}
@@ -215,9 +220,19 @@ class Hub(_SocketThread):
 
     # -- calls -------------------------------------------------------------------------------
 
+    def _exception(self) -> RuntimeError:
+        return (WorkerLost if self.lost else RuntimeError)(self.error)
+
     def check(self) -> None:
         if self.error:
-            raise RuntimeError(self.error)
+            raise self._exception()
+
+    def wait_lost(self, timeout_s: float) -> bool:
+        """Whether a worker is lost, waiting up to `timeout_s` for the hub to notice: a rank's
+        error can arrive before the hub sees that its peer exited."""
+        with self._changed:
+            self._changed.wait_for(lambda: self.error, timeout_s)
+            return self.lost
 
     def call(self, rank: int, op: str, body=None) -> Future:
         peer, future = self.peers[rank], Future()
@@ -333,25 +348,26 @@ class Hub(_SocketThread):
             return
         exited = self.poll_processes()
         if exited:
-            self._fail(f"lost a worker: {exited}; the run is stopped")
+            self._fail(f"lost a worker: {exited}; the run is stopped", lost=True)
             return
         now = time.monotonic()
         for p in list(self._by_id.values()):
             if now - p.last_seen > self.timeout_s:
                 self._fail(f"lost {p.name}: no message for {self.timeout_s:.0f} s; "
-                           "the run is stopped")
+                           "the run is stopped", lost=True)
                 return
 
     def _broken(self, message: str) -> None:
         self._fail(message)
 
-    def _fail(self, message: str) -> None:
+    def _fail(self, message: str, lost: bool = False) -> None:
         with self._changed:
-            self.error = self.error or message
+            if not self.error:
+                self.error, self.lost = message, lost
             calls, self._calls = list(self._calls.values()), {}
             self._changed.notify_all()
         for _, future in calls:
-            future.set_exception(RuntimeError(self.error))
+            future.set_exception(self._exception())
 
 
 class Link(_SocketThread):

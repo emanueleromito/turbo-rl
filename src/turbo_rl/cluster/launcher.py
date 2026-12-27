@@ -324,6 +324,9 @@ class ClusterTrainer:
     def load_state_dict(self, state: dict) -> None:
         self.version = self.hub.call_all("load_state_dict", [state] * self.world)[0]
 
+    def set_learning_rate(self, lr: float) -> None:
+        self.hub.call_all("set_learning_rate", [lr] * self.world)
+
     def save_pretrained(self, path) -> None:
         self.hub.call(0, "save_pretrained", str(Path(path).resolve())).result()
 

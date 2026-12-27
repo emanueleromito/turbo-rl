@@ -1,6 +1,7 @@
 """Evaluation: greedy decoding on evaluation seeds (>= 1e9) of the training and held-out tasks in
-every configured language, plus each benchmark file. The score is the checker's score of the
-<answer> tag text (0 without a tag), with no format bonus and no working-length guard.
+every configured language, plus each benchmark file. Each eval runs on one weight version. The
+score is the checker's score of the <answer> tag text (0 without a tag), with no format bonus and
+no working-length guard.
 """
 
 from __future__ import annotations
@@ -32,8 +33,10 @@ def eval_sets(cfg, source, train_tasks: list[str]) -> list[tuple[str, object, li
     return out
 
 
-async def evaluate(cfg, engine, pool, sets, step: int) -> list[dict]:
-    """One row per (split, task, language): {step, split, task, language, n, accuracy}."""
+async def evaluate(cfg, engine, pool, sets, step: int, version: int | None = None) -> list[dict]:
+    """One row per (split, task, language): {step, weight_version, split, task, language, n,
+    accuracy}. `version` is the weight version the engine serves; the caller loads no new
+    weights until this returns, so every answer of one eval comes from that version."""
     max_new = cfg.eval.max_new_tokens or cfg.rollout.max_new_tokens
     rows = []
     gid = -1  # negative group ids never collide with training groups
@@ -47,8 +50,9 @@ async def evaluate(cfg, engine, pool, sets, step: int) -> list[dict]:
         cells = defaultdict(list)
         for p, s in zip(problems, scores):
             cells[(p.task, p.language)].append(s)
-        rows += [{"step": step, "split": split, "task": t, "language": lang, "n": len(v),
-                  "accuracy": sum(v) / len(v)} for (t, lang), v in sorted(cells.items())]
+        rows += [{"step": step, "weight_version": version, "split": split, "task": t,
+                  "language": lang, "n": len(v), "accuracy": sum(v) / len(v)}
+                 for (t, lang), v in sorted(cells.items())]
     return rows
 
 
