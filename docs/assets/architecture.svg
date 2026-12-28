@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 730" width="1400" height="730" role="img" aria-label="How a turbo-rl step runs: the CPU side picks prompts, scores answers and sends finished groups; each GPU holds a vLLM engine that writes the answers and a trainer that updates the weights and copies them back to the engine" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+<rect x="0" y="0" width="1400" height="730" rx="24" fill="#FFFFFF"/>
+<rect x="40" y="40" width="440" height="650" rx="20" fill="#F1EFFE"/>
+<text x="70" y="73" font-size="13" fill="#5B4CF5" font-weight="700" letter-spacing="0.8">CPU</text>
+<text x="450" y="73" font-size="13" fill="#6B6880" text-anchor="end">plans the step and scores</text>
+<text x="70" y="102" font-size="13" fill="#5B4CF5" font-weight="700" letter-spacing="0.8">DOES</text>
+<rect x="70" y="112" width="380" height="76" rx="14" fill="#5B4CF5"/>
+<circle cx="104" cy="150.0" r="15" fill="#FFFFFF"/>
+<text x="104" y="155.0" font-size="14" fill="#5B4CF5" font-weight="700" text-anchor="middle">1</text>
+<text x="134" y="146.0" font-size="16" fill="#FFFFFF" font-weight="700">Pick prompts</text>
+<text x="134" y="166.0" font-size="12.5" fill="#FFFFFF">more than the step needs</text>
+<rect x="70" y="204" width="380" height="76" rx="14" fill="#5B4CF5"/>
+<circle cx="104" cy="242.0" r="15" fill="#FFFFFF"/>
+<text x="104" y="247.0" font-size="14" fill="#5B4CF5" font-weight="700" text-anchor="middle">3</text>
+<text x="134" y="238.0" font-size="16" fill="#FFFFFF" font-weight="700">Score answers</text>
+<text x="134" y="258.0" font-size="12.5" fill="#FFFFFF">each one as soon as it is finished</text>
+<rect x="70" y="346" width="380" height="76" rx="14" fill="#5B4CF5"/>
+<circle cx="104" cy="384.0" r="15" fill="#FFFFFF"/>
+<text x="104" y="389.0" font-size="14" fill="#5B4CF5" font-weight="700" text-anchor="middle">4</text>
+<text x="134" y="380.0" font-size="16" fill="#FFFFFF" font-weight="700">Send finished groups</text>
+<text x="134" y="400.0" font-size="12.5" fill="#FFFFFF">enough groups end the step</text>
+<line x1="260" y1="284" x2="260" y2="329" stroke="#5B4CF5" stroke-width="3" stroke-linecap="round"/>
+<path d="M260,342 L253,329 L267,329 Z" fill="#5B4CF5"/>
+<text x="70" y="466" font-size="13" fill="#5B4CF5" font-weight="700" letter-spacing="0.8">HOLDS</text>
+<rect x="70" y="478" width="380" height="84" rx="14" fill="#FFFFFF" stroke="#BDB7FC" stroke-width="1.5"/>
+<text x="94" y="516.0" font-size="16" fill="#1E1B3A" font-weight="700">Tasks</text>
+<text x="94" y="536.0" font-size="12.5" fill="#6B6880">problems, and the programs that check them</text>
+<rect x="70" y="576" width="380" height="84" rx="14" fill="#FFFFFF" stroke="#BDB7FC" stroke-width="1.5"/>
+<text x="94" y="614.0" font-size="16" fill="#1E1B3A" font-weight="700">Queue</text>
+<text x="94" y="634.0" font-size="12.5" fill="#6B6880">slow prompts wait here and run later</text>
+<rect x="760" y="40" width="600" height="520" rx="20" fill="#5B4CF5"/>
+<text x="790" y="73" font-size="13" fill="#FFFFFF" font-weight="700" letter-spacing="0.8">GPU 1</text>
+<text x="1330" y="73" font-size="13" fill="#FFFFFF" text-anchor="end">one card does both jobs</text>
+<rect x="790" y="112" width="540" height="168" rx="14" fill="#4A3CE0"/>
+<circle cx="824" cy="196" r="15" fill="#FFFFFF"/>
+<text x="824" y="201" font-size="14" fill="#5B4CF5" font-weight="700" text-anchor="middle">2</text>
+<text x="854" y="192" font-size="16" fill="#FFFFFF" font-weight="700">vLLM engine</text>
+<text x="854" y="212" font-size="12.5" fill="#FFFFFF">writes a group of answers for each prompt</text>
+<rect x="1235" y="157" width="6" height="78" rx="2" fill="#BDB7FC"/>
+<rect x="1217" y="175" width="78" height="6" rx="2" fill="#BDB7FC"/>
+<rect x="1247" y="157" width="6" height="78" rx="2" fill="#BDB7FC"/>
+<rect x="1217" y="187" width="78" height="6" rx="2" fill="#BDB7FC"/>
+<rect x="1259" y="157" width="6" height="78" rx="2" fill="#BDB7FC"/>
+<rect x="1217" y="199" width="78" height="6" rx="2" fill="#BDB7FC"/>
+<rect x="1271" y="157" width="6" height="78" rx="2" fill="#BDB7FC"/>
+<rect x="1217" y="211" width="78" height="6" rx="2" fill="#BDB7FC"/>
+<rect x="1226" y="166" width="60" height="60" rx="8" fill="#BDB7FC"/>
+<rect x="1242.2" y="182.2" width="27.6" height="27.6" rx="5" fill="#4A3CE0"/>
+<rect x="790" y="346" width="540" height="76" rx="14" fill="#4A3CE0"/>
+<circle cx="824" cy="384" r="15" fill="#FFFFFF"/>
+<text x="824" y="389" font-size="14" fill="#5B4CF5" font-weight="700" text-anchor="middle">5</text>
+<text x="854" y="380" font-size="16" fill="#FFFFFF" font-weight="700">Trainer</text>
+<text x="854" y="400" font-size="12.5" fill="#FFFFFF">starts on finished groups while the last answers are written</text>
+<line x1="1060" y1="342" x2="1060" y2="297" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+<path d="M1060,284 L1067,297 L1053,297 Z" fill="#FFFFFF"/>
+<circle cx="1026" cy="313" r="15" fill="#FFFFFF"/>
+<text x="1026" y="318" font-size="14" fill="#5B4CF5" font-weight="700" text-anchor="middle">6</text>
+<text x="1080" y="318" font-size="13" fill="#FFFFFF">new weights, copied on the same card</text>
+<rect x="790" y="446" width="540" height="84" rx="14" fill="#4A3CE0"/>
+<text x="814" y="484" font-size="16" fill="#FFFFFF" font-weight="700">Profiler</text>
+<text x="814" y="504" font-size="12.5" fill="#FFFFFF">splits GPU time into generating, training, syncing and idle</text>
+<line x1="454" y1="150" x2="742" y2="150" stroke="#5B4CF5" stroke-width="3" stroke-linecap="round"/>
+<path d="M755,150 L742,157 L742,143 Z" fill="#5B4CF5"/>
+<text x="620" y="138" font-size="13" fill="#6B6880" text-anchor="middle">prompts</text>
+<line x1="755" y1="242" x2="467" y2="242" stroke="#8C82FA" stroke-width="3" stroke-linecap="round"/>
+<path d="M454,242 L467,235 L467,249 Z" fill="#8C82FA"/>
+<text x="620" y="230" font-size="13" fill="#6B6880" text-anchor="middle">answers</text>
+<line x1="454" y1="384" x2="742" y2="384" stroke="#5B4CF5" stroke-width="3" stroke-linecap="round"/>
+<path d="M755,384 L742,391 L742,377 Z" fill="#5B4CF5"/>
+<text x="620" y="372" font-size="13" fill="#6B6880" text-anchor="middle">scored groups</text>
+<rect x="760" y="630" width="290" height="60" rx="16" fill="#7A6EF7"/>
+<text x="905" y="666" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle">GPU 2</text>
+<rect x="1070" y="630" width="290" height="60" rx="16" fill="#BDB7FC"/>
+<text x="1215" y="666" font-size="16" fill="#1E1B3A" font-weight="700" text-anchor="middle">GPU N</text>
+<line x1="905" y1="577" x2="905" y2="613" stroke="#5B4CF5" stroke-width="3" stroke-linecap="round" stroke-dasharray="7 7"/>
+<path d="M905,626 L898,613 L912,613 Z" fill="#5B4CF5"/>
+<path d="M905,564 L912,577 L898,577 Z" fill="#5B4CF5"/>
+<text x="925" y="600" font-size="13" fill="#6B6880">gradients, when there is more than one GPU</text>
+</svg>

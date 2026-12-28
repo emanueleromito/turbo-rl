@@ -33,6 +33,10 @@ In GRPO the model writes several answers to each prompt, a program scores them, 
 
 turbo-rl fills that time. Generation (vLLM) and training (PyTorch) share each GPU, so the same code runs on one card or on several, and a step doesn't wait for its slowest answers. Groups where every answer got the same score teach the model nothing, so they are not trained on.
 
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="How a turbo-rl step runs: the CPU side picks prompts, scores answers and sends finished groups; each GPU holds a vLLM engine that writes the answers and a trainer that updates the weights and copies them back to the engine" width="100%">
+</p>
+
 It also measures itself. A profiler is always on and splits every GPU-second into generating, training, syncing or idle, so you can see what you are paying for. The same profiler can wrap other trainers, which is how we compare with TRL.
 
 ## How it works
