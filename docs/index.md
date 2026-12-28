@@ -1,5 +1,3 @@
-![turbo-rl logo](assets/logo.svg){ width="110" }
-
 # turbo-rl
 
 turbo-rl is a GPU-optimized framework for training LLMs with GRPO, on tasks whose answers a program
