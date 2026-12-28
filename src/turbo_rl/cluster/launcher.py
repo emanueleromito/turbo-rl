@@ -361,7 +361,7 @@ def _start(cfg, workers: int | None):
                     procs.start(f"ssh to {host} for gpu {i}", argv, token, stdin_token=True)
 
         return f"*:{c.controller_port}", sum(counts), start
-    if c.launcher == "external":  # another tool (Modal, Kubernetes, by hand) starts them
+    if c.launcher == "external":  # another tool (Kubernetes, a cloud job, by hand) starts them
         if not c.workers or c.workers < 1:
             raise ValueError("cluster.launcher external needs cluster.workers")
         if not os.environ.get("TURBO_RL_TOKEN"):

@@ -4,7 +4,7 @@ What is generated, and in which order.
 
 - **Over-request and long queue.** See [A training step](step.md). `rollout.over_request: 1.0`,
   `rollout.long_queue: false` and `train.tail_fill: false` give the plain synchronous loop
-  (`configs/pilot_sync.yaml`).
+  (`configs/sync.yaml`).
 - **Straggler stop** (`rollout.straggler_stop`, off by default). When at least 75% of a group has
   finished and the answers left are all past 128 tokens, those answers are stopped, up to 5% of the
   engine's slots per step (TailRoll). A stopped answer's loss is masked after its last token. The

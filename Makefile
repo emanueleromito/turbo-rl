@@ -1,4 +1,4 @@
-.PHONY: install test lint report docs docs-serve
+.PHONY: install test lint docs docs-serve
 
 install:
 	uv venv --python 3.12 .venv
@@ -8,11 +8,7 @@ test:
 	.venv/Scripts/python.exe -m pytest tests -q
 
 lint:
-	.venv/Scripts/python.exe -m ruff check src tests scripts
-
-report:
-	python experiments/first-gpu-runs/code/make_report_assets.py
-	cd experiments/first-gpu-runs/report && latexmk -pdf main.tex
+	.venv/Scripts/python.exe -m ruff check src tests scripts examples
 
 docs:
 	uvx --with-requirements docs/requirements.txt mkdocs build --strict

@@ -28,8 +28,8 @@ train:
   max_version_lag: 1
   is_weight_cap: 2.0
 tasks:
-  source: rlvr_taskgen
-  languages: [en, it, de]
+  source: jsonl
+  languages: [en]
   held_out_tasks: []
   matched: false
   selector: off

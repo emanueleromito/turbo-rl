@@ -1,11 +1,11 @@
-"""GPU tests on one GPU with the vLLM backend: five steps of the pilot model, the cost of
+"""GPU tests on one GPU with the vLLM backend: five steps of a small model, the cost of
 serving two LoRA adapters together, and QLoRA's engine-trainer gap.
 
 `turbo-rl train` stops with an error when the start-up agreement check fails
 (docs/how-it-works/loss.md), so a zero exit code means it passed; its gap (`agreement_check_gap` in
 summary.json) and the per-step `agreement_gap` in steps.jsonl are checked against the limit.
 The end-of-run eval is cut to one seed per task in English.
-Runs on Modal with `modal run scripts/modal_run.py --arm gpu-test`; skipped without CUDA and vLLM.
+Skipped without CUDA and vLLM.
 """
 
 import importlib.util
@@ -32,17 +32,17 @@ def _train(path):
     """`turbo-rl train` in its own process: a second vLLM start in one
     process can fail ("world group is not initialized")."""
     run = subprocess.run([sys.executable, "-m", "turbo_rl.cli", "train", str(path)],
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
     assert run.returncode == 0, run.stdout[-3000:]
 
 
 @pytest.mark.parametrize("variant", ["sync", "carryover_drain_full", "speculative_ngram"])
 def test_five_steps_vllm_agreement(tmp_path, variant, capsys):
-    """`sync`: the pilot as is. `carryover_drain_full`: carry-over with full fine-tuning, which
-    `train.carryover_drain` allows (the old answers finish before the weights change).
-    `speculative_ngram`: the pilot with n-gram speculative decoding; its log-probabilities must
+    """`sync`: configs/sync.yaml as is. `carryover_drain_full`: carry-over with full
+    fine-tuning, which `train.carryover_drain` allows (old answers finish before a weight change).
+    `speculative_ngram`: the same with n-gram speculative decoding; its log-probabilities must
     still agree with the trainer's. Each variant prints its tokens per second, to compare."""
-    cfg = yaml.safe_load((ROOT / "configs" / "pilot_sync.yaml").read_text(encoding="utf-8"))
+    cfg = yaml.safe_load((ROOT / "configs" / "sync.yaml").read_text(encoding="utf-8"))
     if variant == "carryover_drain_full":
         cfg["mode"] = "carryover"
         cfg.setdefault("train", {})["carryover_drain"] = True
@@ -51,7 +51,7 @@ def test_five_steps_vllm_agreement(tmp_path, variant, capsys):
         cfg.setdefault("rollout", {})["speculative_ngram_tokens"] = 4
     cfg.setdefault("run", {}).update(name="gpu-test", steps=5, output_dir=str(tmp_path))
     cfg.setdefault("rollout", {})["backend"] = "vllm"
-    if os.environ.get("TURBO_RL_TEST_MODEL"):  # pinned local snapshot (set by modal_run.py)
+    if os.environ.get("TURBO_RL_TEST_MODEL"):  # a local snapshot
         cfg.setdefault("model", {}).update(name=os.environ["TURBO_RL_TEST_MODEL"], revision=None)
     cfg["eval"] = {"every_steps": 1000, "seeds_per_task": 1, "benchmarks": [],
                    "max_new_tokens": 1024, "languages": ["en"]}
@@ -82,13 +82,13 @@ def test_five_steps_vllm_agreement(tmp_path, variant, capsys):
 @pytest.mark.parametrize("engine_quantized", [True, False])
 def test_qlora_agreement(tmp_path, engine_quantized, capsys):
     """QLoRA: the trainer's base in NF4 under the LoRA adapter, three steps. With the engine on
-    the same 4-bit base the gap must stay under the pilot's limit. With the engine on the
+    the same 4-bit base the gap must stay under the config's limit. With the engine on the
     unquantized base the limit is lifted and the gap is only printed: it adds the
     quantization error."""
     pytest.importorskip("bitsandbytes")
     if engine_quantized:
         pytest.importorskip("vllm_bnb_plugin")
-    cfg = yaml.safe_load((ROOT / "configs" / "pilot_sync.yaml").read_text(encoding="utf-8"))
+    cfg = yaml.safe_load((ROOT / "configs" / "sync.yaml").read_text(encoding="utf-8"))
     max_gap = cfg["check"]["agreement_max_gap"]
     model = cfg.setdefault("model", {})
     model.update(quantize="nf4", engine_quantized=engine_quantized)
@@ -130,7 +130,7 @@ def test_two_adapter_throughput(tmp_path, capsys):
     from turbo_rl.tasks.base import Problem
     from turbo_rl.trainer.ddp import Trainer
 
-    cfg = load_config(ROOT / "configs" / "pilot_carryover.yaml")
+    cfg = load_config(ROOT / "configs" / "carryover.yaml")
     if os.environ.get("TURBO_RL_TEST_MODEL"):
         cfg.model.name, cfg.model.revision = os.environ["TURBO_RL_TEST_MODEL"], None
     tokenizer = AutoTokenizer.from_pretrained(cfg.model.name, revision=cfg.model.revision)

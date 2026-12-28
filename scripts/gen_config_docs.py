@@ -72,13 +72,10 @@ MEANINGS = {
     "train.is_weight_cap": "cap of the decoupled-loss weight for lagged answers (carryover)",
     "train.max_grad_norm": "gradient norm clip",
     "train.train_zero_advantage": "also forward and backward zero-advantage answers, as TRL does",
-    "tasks.source": "where problems and checkers come from",
     "tasks.held_out_tasks": "tasks used only in evaluation, never in training",
     "tasks.matched": "forces `selector: off`, so the problem order does not depend on answers",
     "tasks.selector": "`off`, `adaptive` (weights by solve share) "
                       "or `curriculum` (pass-rate gates)",
-    "tasks.difficulty": "one level for all tasks or {task: level}; "
-                        "rlvr_taskgen: 0 = default config, k = curriculum level k-1",
     "tasks.curriculum.pass_reward": "an answer passes when its reward is at least this",
     "loss.mismatch": "when the start agreement check fails: `stop`, `correct` "
                      "(importance weights), or `warn`",

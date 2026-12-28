@@ -89,9 +89,9 @@ def make_source(cfg):
         from turbo_rl.tasks.verifiers_env import VerifiersSource
 
         return VerifiersSource(cfg.tasks.verifiers)
-    from turbo_rl.tasks.rlvr_taskgen import RlvrTaskgenSource
+    from turbo_rl.tasks.python_source import PythonSource
 
-    return RlvrTaskgenSource(cfg.tasks.min_level)
+    return PythonSource(cfg.tasks.source, cfg.tasks.args)
 
 
 def make_engine(cfg, tokenizer):

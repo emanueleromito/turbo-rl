@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="https://emanueleromito.github.io/turbo-rl/">Documentation</a> ·
-  <a href="https://emanueleromito.github.io/turbo-rl/getting-started/first-run/">Quickstart</a> ·
+  <a href="https://emanueleromito.github.io/turbo-rl/guides/first-run/">Quickstart</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/how-it-works/">How it works</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/limits/">Known limits</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/roadmap/">Roadmap</a>
@@ -37,7 +37,7 @@ turbo-rl fills that time. Generation (vLLM) and training (PyTorch) share each GP
   <img src="docs/assets/architecture.svg" alt="How a turbo-rl step runs: the CPU side picks prompts, scores answers and sends finished groups; each GPU holds a vLLM engine that writes the answers and a trainer that updates the weights and copies them back to the engine" width="100%">
 </p>
 
-It also measures itself. A profiler is always on and splits every GPU-second into generating, training, syncing or idle, so you can see what you are paying for. The same profiler can wrap other trainers, which is how we compare with TRL.
+It also measures itself. A profiler is always on and splits every GPU-second into generating, training, syncing or idle, so you can see what you are paying for. The same profiler can also watch other trainers.
 
 ## How it works
 
@@ -50,27 +50,28 @@ That is strict mode, the default, where the model only trains on answers from it
 
 Before the first update, turbo-rl also checks that vLLM and the trainer give the same probabilities for the same tokens, and stops if they don't. [How it works](https://emanueleromito.github.io/turbo-rl/how-it-works/) in the docs goes through each part.
 
-## Install
-
-    make install                       # Python 3.12 venv in .venv, package and dev tools
-    uv pip install -e ../rlvr-taskgen  # default task source, from a checkout next to this one
-
-vLLM installs on Linux only. Without it, `rollout.backend: hf` runs on the CPU.
-
 ## Quickstart
 
-    turbo-rl train configs/pilot_strict.yaml       # uses every visible GPU
-    turbo-rl report runs/<name>                    # step time, GPU time split, reward
-    turbo-rl eval runs/<name>                      # evaluate final/ again
+You need Linux, an NVIDIA GPU (yours or in the cloud) and [uv](https://docs.astral.sh/uv/).
 
-A first run without a GPU: [First run on the CPU](https://emanueleromito.github.io/turbo-rl/getting-started/first-run/).
+```bash
+git clone https://github.com/emanueleromito/turbo-rl
+cd turbo-rl
+uv venv --python 3.12 .venv
+source .venv/bin/activate
+uv pip install -e .
+
+turbo-rl train configs/strict.yaml   # uses every visible GPU
+turbo-rl report runs/strict          # step time, GPU time split, reward
+```
+
+This trains a small Qwen3 model on arithmetic problems. To train on your own, write a Python class with your prompts and your scoring, or use a JSONL file: [Your own tasks](https://emanueleromito.github.io/turbo-rl/guides/tasks/).
 
 ## Documentation
 
 **<https://emanueleromito.github.io/turbo-rl/>**
 
-- [Getting started](https://emanueleromito.github.io/turbo-rl/getting-started/installation/)
-- [Guides](https://emanueleromito.github.io/turbo-rl/guides/lora/)
+- [Guides](https://emanueleromito.github.io/turbo-rl/guides/installation/)
 - [How it works](https://emanueleromito.github.io/turbo-rl/how-it-works/)
 - [Config reference](https://emanueleromito.github.io/turbo-rl/reference/config/)
 - [Known limits](https://emanueleromito.github.io/turbo-rl/limits/)

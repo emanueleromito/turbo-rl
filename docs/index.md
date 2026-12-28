@@ -17,7 +17,7 @@ Main ideas:
 - **Carry-over mode** lets slow answers keep decoding. They join a later step, at most
   `train.max_version_lag` weight versions old, with an off-policy correction in the loss.
 
-[Get started](getting-started/installation.md){ .md-button .md-button--primary }
+[Get started](guides/installation.md){ .md-button .md-button--primary }
 [Known limits](limits.md){ .md-button }
 [Roadmap](roadmap.md){ .md-button }
 
@@ -32,8 +32,7 @@ Main ideas:
 - Loss variants: Dr.GRPO, DAPO Clip-Higher and overlong shaping, CISPO, SAPO, length penalty.
 - Engine/trainer agreement check, and TIS/MIS/IcePop-style mismatch correction.
 - Full fine-tuning and LoRA; QLoRA is experimental (`model.quantize: nf4`).
-- Task sources: rlvr-taskgen (multilingual Reasoning Gym fork), a JSONL file, or a single-turn
-  verifiers env.
+- Tasks from your own Python class, a JSONL file, or a single-turn verifiers env.
 - Launchers: local, ssh, slurm, external.
 - Checkpoints that resume exactly in strict mode; automatic restart of lost workers.
 - Live control API: pause, resume, checkpoint, stop, change a few keys (`turbo-rl ctl`).

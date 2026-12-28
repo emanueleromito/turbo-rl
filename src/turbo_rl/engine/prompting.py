@@ -4,7 +4,7 @@ from turbo_rl.tasks.base import Problem
 
 
 def encode_prompt(tokenizer, problem: Problem, thinking: bool = False) -> list[int]:
-    """Prompt token ids, tokenized as TRL 1.20 did in the pilot (chat template)."""
+    """Prompt token ids, tokenized as TRL 1.20 does (chat template)."""
     if getattr(tokenizer, "chat_template", None):
         messages = [{"role": "user", "content": problem.prompt}]
         if problem.system:

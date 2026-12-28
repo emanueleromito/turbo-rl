@@ -10,8 +10,7 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - Any loss variant, refill, the adaptive selector or the curriculum on held-out accuracy.
 - Whether speculative decoding (`rollout.speculative_ngram_tokens`) helps.
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
-  `ssh`, `srun` and `scontrol`. The Modal arm `two-machines` is written but has not run.
-- The TRL baselines `sleep`, `dapo` and `async`.
+  `ssh`, `srun` and `scontrol`.
 
 ## Speed
 
@@ -85,17 +84,8 @@ is left is rounding in the two forward passes, which code cannot remove.
 - NVML utilisation shows only that a kernel was running, not that it did useful work.
 - Model FLOP/s and MFU count 2N FLOPs per generated token and 6N per trained token (4N with LoRA),
   and leave out attention, so they are lower bounds.
-- `--baseline async` differs from turbo-rl in ways TRL does not let us turn off: it drops
-  zero-spread groups before the loss, packs a step by tokens (so a step can hold more than
-  `prompts_per_step * group_size` answers), masks tokens whose engine/trainer ratio is outside
-  [0.5, 5], and cannot leave truncated answers out. It also runs one trainer GPU beside one server
-  GPU, so the GPU count is not like for like. `compare_efficiency.py` reads its answers per step
-  from TRL's log.
 
 ## Tasks
 
-- rlvr-taskgen tasks carry that repository's limits: most non-English wording has not been
-  reviewed by native speakers (see that repository's own docs). Some difficulty levels fail to build for
-  a few tasks; `scripts/check_difficulty.py` lists them.
 - verifiers envs: single-turn only. Tool, image, multi-turn and group-scored envs are refused.
   `is_truncated` is always passed as False, so in eval a truncated reply can still score.

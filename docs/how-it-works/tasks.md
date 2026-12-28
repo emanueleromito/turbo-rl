@@ -8,18 +8,17 @@ and on a task in `tasks.held_out_tasks` (never trained, in any language).
 
 | `tasks.source` | Problems | Score |
 |---|---|---|
-| `rlvr_taskgen` (default) | The rlvr-taskgen package (a multilingual Reasoning Gym fork) | The task's own checker |
-| `jsonl` | A fixed file, format in `tasks/jsonl.py` | 1.0 if equal to the gold answer after stripping spaces at both ends |
+| `path.py:Class` | Your own Python class ([Your own tasks](../guides/tasks.md)) | Its `score` method |
+| `jsonl` (default) | A fixed file, format in `tasks/jsonl.py` | 1.0 if equal to the gold answer after stripping spaces at both ends |
 | `verifiers` | One single-turn [verifiers](https://github.com/PrimeIntellect-ai/verifiers) env | The env's rubric |
 
-- **rlvr_taskgen.** `tasks.difficulty` (one value, or one per task): 0 is the task's default
-  config, k is curriculum level k-1. `tasks.min_level` is the lowest template review level used.
-  `scripts/check_difficulty.py` lists levels that fail to build.
+- **Your own class** (`tasks/python_source.py`). Built with `tasks.args`, and loaded again in every
+  reward worker. The meaning of `tasks.difficulty` is up to the class.
 - **jsonl.** Keys `task`, `seed`, `language`, `prompt`, `answer`; optional `difficulty` (0) and
   `system`. A duplicate (task, seed, language, difficulty) raises. The file must hold every
   training problem the sampler asks for and the eval seeds of every train and held-out task.
 - **verifiers.** Written against verifiers commit `1f457da17a0408ef062f2c11576e67d2cd66126a`
-  (v0.2.1 plus 6 commits, reports `0.2.2.dev6`), the one the OpenEuroLLM `prime-rl` fork pins.
+  (v0.2.1 plus 6 commits, reports `0.2.2.dev6`).
   verifiers is MIT; each env has its own licence. It is an optional import, not a dependency.
   Training seed `s` is row `s mod n` of the env's dataset; eval seed `1e9 + k` is row `k` of its
   eval dataset, or of the last `tasks.verifiers.holdout` training rows when it has none. Training
@@ -44,7 +43,7 @@ Each worker starts and builds its source once (`warm()`, if it has one) before a
   come before the first `<answer>`.
 - `drop_truncated`: an answer that hit the token limit is left out of the loss.
 
-The defaults reproduce the rlvr-taskgen multilingual pilot. The verifiers source refuses the first
+The verifiers source refuses the first
 three (the rubric scores the whole reply).
 
 ### Evaluation

@@ -26,7 +26,7 @@ def test_answer_text():
     assert answer_text("no tag") is None
 
 
-def test_guards_pilot_reward():
+def test_guards_default_reward():
     assert _paid(f"{WORK} <answer>4</answer>") == (pytest.approx(1.1), True)
     assert _paid(f"{WORK} <answer>4</answer>", score=0.0) == (pytest.approx(0.1), True)
     assert _paid("short <answer>4</answer>") == (0.0, True)  # too little working: nothing

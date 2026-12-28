@@ -1,9 +1,12 @@
 import itertools
-import json
+import pickle
+from pathlib import Path
 
 import pytest
 
 from conftest import write_jsonl
+from turbo_rl.config import Config
+from turbo_rl.rewards.pool import RewardPool
 from turbo_rl.tasks.base import (
     EVAL_SEED_START,
     TRAIN_SEED_MAX,
@@ -13,6 +16,7 @@ from turbo_rl.tasks.base import (
     eval_seeds,
 )
 from turbo_rl.tasks.jsonl import JsonlSource
+from turbo_rl.tasks.python_source import PythonSource
 
 
 @pytest.fixture
@@ -94,20 +98,42 @@ def test_difficulty_per_task(source):
         TrainSampler(source, ["a"], ["all"], 4, 0, [], difficulty=1)
 
 
-def test_rlvr_taskgen_difficulty():
-    pytest.importorskip("rlvr_taskgen_env")
-    from turbo_rl.tasks.rlvr_taskgen import RlvrTaskgenSource, level_config, levels
+ARITHMETIC = str(Path(__file__).resolve().parents[1] / "examples" / "arithmetic.py")
 
-    src = RlvrTaskgenSource(2)
-    assert level_config("advanced_geometry", 0) == "{}"
-    low, high = (json.loads(level_config("advanced_geometry", d)) for d in (1, 3))
-    assert {"min_coord", "max_coord"} <= set(low) and high["max_coord"] > low["max_coord"]
-    base, hard = (src.build("advanced_geometry", 7, "en", d) for d in (0, 3))
-    assert hard.difficulty == 3 and hard.prompt != base.prompt
-    assert src.build("advanced_geometry", 7, "en", 3) == hard  # deterministic
-    with pytest.raises(ValueError, match="difficulties 0.."):
-        level_config("advanced_geometry", levels("advanced_geometry") + 1)
-    with pytest.raises(ValueError, match="no curriculum"):
-        level_config("list_functions", 1)
-    with pytest.raises(Exception):  # an upstream curriculum level that does not build
-        TrainSampler(src, ["knight_swap"], ["en"], 4, 0, [], difficulty=1)
+
+def test_python_source():
+    src = PythonSource(f"{ARITHMETIC}:Arithmetic", {"digits": 1})
+    p = src.build("add", 3, "en", 0)
+    assert p == src.build("add", 3, "en", 0) != src.build("add", 4, "en", 0)
+    a, b = (int(x) for x in p.prompt.removeprefix("What is ").rstrip("?").split(" + "))
+    assert a < 10 and b < 10 and src.languages("add") == ["en"]
+    assert src.score(p, f" {a + b} ") == 1.0 and src.score(p, "x") == 0.0
+    again = pickle.loads(pickle.dumps(src))
+    assert again.args == {"digits": 1} and again.score(p, str(a + b)) == 1.0
+    rows = list(itertools.islice(TrainSampler(src, ["add"], ["en"], 4, 0, ["subtract"]), 8))
+    assert sorted(p.seed for p in rows) == list(range(8))
+
+
+def test_python_source_in_reward_workers():
+    src = PythonSource(f"{ARITHMETIC}:Arithmetic", {"digits": 1})
+    p = src.build("multiply", 5, "en", 0)
+    a, b = (int(x) for x in p.prompt.removeprefix("What is ").rstrip("?").split(" * "))
+    pool = RewardPool(src, timeout_s=5, workers=1)
+    try:
+        assert pool.score([(p, f"<answer>{a * b}</answer>"), (p, "<answer>no</answer>")]) == [1, 0]
+    finally:
+        pool.close()
+
+
+def test_python_source_errors(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        PythonSource(f"{tmp_path / 'nope.py'}:X")
+    with pytest.raises(ValueError, match="no class"):
+        PythonSource(f"{ARITHMETIC}:Nope")
+    half = tmp_path / "half.py"
+    half.write_text("class Half:\n    def tasks(self):\n        return ['a']\n", encoding="utf-8")
+    with pytest.raises(TypeError, match="build"):
+        PythonSource(f"{half}:Half")
+    for bad in ("nope", "file.py:", ":Class"):
+        with pytest.raises(ValueError, match="tasks.source"):
+            Config.model_validate({"tasks": {"source": bad}})

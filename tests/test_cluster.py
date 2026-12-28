@@ -540,8 +540,8 @@ def test_slurm_launcher_with_fake_scontrol_and_srun(tmp_path, model_dir, monkeyp
 
 
 def test_external_launcher_waits_for_workers_started_elsewhere(tmp_path, model_dir, monkeypatch):
-    """`launcher: external`: the controller starts nothing; two workers started here, as Modal or
-    Kubernetes would start them, connect with the shared token."""
+    """`launcher: external`: the controller starts nothing; two workers started here, as
+    Kubernetes or a cloud job would start them, connect with the shared token."""
     port = launcher_port()
     cfg = _config(tmp_path, model_dir, launcher="external", controller_port=port)
     with pytest.raises(ValueError, match="cluster.workers"):

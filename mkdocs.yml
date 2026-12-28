@@ -55,11 +55,11 @@ validation:
 
 nav:
   - Home: index.md
-  - Getting started:
-      - Installation: getting-started/installation.md
-      - First run on the CPU: getting-started/first-run.md
-      - Run on a GPU: getting-started/gpu.md
   - Guides:
+      - Getting started:
+          - Installation: guides/installation.md
+          - First run: guides/first-run.md
+          - Your own tasks: guides/tasks.md
       - LoRA and QLoRA: guides/lora.md
       - Carry-over mode: guides/carry-over.md
       - Loss variants: guides/loss-variants.md
@@ -70,7 +70,7 @@ nav:
       - Resume and restarts: guides/resume.md
       - Control a running run: guides/control.md
       - Logging backends: guides/logging.md
-      - Compare with TRL: guides/compare-trl.md
+      - Profile another trainer: guides/profile.md
   - How it works:
       - how-it-works/index.md
       - A training step: how-it-works/step.md

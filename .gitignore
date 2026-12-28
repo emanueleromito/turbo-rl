@@ -8,11 +8,3 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 dist/
-experiments/*/report/*.aux
-experiments/*/report/*.log
-experiments/*/report/*.pdf
-!experiments/*/report/main.pdf
-experiments/*/report/*.fls
-experiments/*/report/*.fdb_latexmk
-experiments/*/report/*.bbl
-experiments/*/report/*.blg

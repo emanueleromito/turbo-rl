@@ -19,7 +19,7 @@ controller. This machine trains only if it is in the hosts file.
 **Slurm.** Set `cluster.launcher: slurm` and run `turbo-rl train` inside the allocation, from a
 batch script. It reads the node list and starts one worker per GPU with `srun`.
 
-**External** (Modal, Kubernetes, anything that starts the machines itself):
+**External** (Kubernetes, a cloud service, anything that starts the machines itself):
 
 ```yaml
 cluster:
@@ -34,5 +34,5 @@ on every machine, once per GPU:
 turbo-rl worker --controller <host>:<port> --gpu <i>
 ```
 
-`scripts/modal_run.py --arm two-machines` does this on 2 x 8 H100 (costs money). It has not been
-run yet.
+Runs over several machines have only been tested on one machine so far (see
+[Known limits](../limits.md)).

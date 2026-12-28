@@ -14,13 +14,12 @@ Tests that skip themselves on a CPU machine:
 - `tests/test_gpu.py`: needs a CUDA GPU and vLLM (Linux). It measures the two-adapter slowdown,
   the engine/trainer agreement of the sync, full-drain and speculative variants, and the QLoRA
   gap (also needs `bitsandbytes`). `TURBO_RL_TEST_MODEL` points it at a local model snapshot.
-  `modal run --detach scripts/modal_run.py --arm gpu-test` runs it on Modal, which costs money.
 - `tests/test_vllm_real.py`: needs vLLM.
 - `tests/test_verifiers_real.py`: needs `verifiers` and `datasets`.
 
 ## Lint
 
-    .venv/Scripts/python.exe -m ruff check src tests scripts
+    .venv/Scripts/python.exe -m ruff check src tests scripts examples
 
 Line length 100, rules E, F and I (`pyproject.toml`). `make lint` runs the same check.
 
@@ -48,9 +47,4 @@ push to `main` (`.github/workflows/docs.yml`).
 Every figure in a doc, a report or a PR comes from a script that someone can run again, and the
 text names that script or the file it wrote. Scripts take `--seed` where they sample, and print
 a SHA-256 of their output. A number nobody measured is written as "not measured". A guess is
-labelled as a guess. Reports follow `experiments/README.md`: no number is typed by hand.
-
-## Paid runs
-
-`scripts/modal_run.py` runs on paid GPUs. Every arm has a timeout that caps its cost, but ask
-before you start one. Run logs are not committed; fetch them into `_local/`.
+labelled as a guess.

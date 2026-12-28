@@ -55,7 +55,7 @@ def task_languages(source: TaskSource, task: str, languages: list[str]) -> list[
 
 
 class TrainSampler:
-    """Training problems in a fixed order, as the pilot's `arm_rows("multi", ...)`.
+    """Training problems in a fixed order.
 
     Pass `e` covers `items` problems per task: seeds `seed + e*items + i`, the (task, i) keys
     shuffled with `Random(seed + e)`, and the language of (task, i) is the task's languages in
@@ -91,7 +91,7 @@ class TrainSampler:
     def _can_build(self, task: str, difficulty: int) -> bool:
         try:
             self.source.build(task, self.seed, self.langs[task][0], difficulty)
-        except (ValueError, KeyError):  # rlvr_taskgen: no such level; jsonl: no such row
+        except (ValueError, KeyError):  # the source has no such difficulty
             return False
         return True
 

@@ -167,20 +167,26 @@ class LossConfig(_Model):
 
 
 class TasksConfig(_Model):
-    source: Literal["rlvr_taskgen", "jsonl", "verifiers"] = "rlvr_taskgen"
-    languages: list[str] = ["en", "it", "de"]  # [all] = every language the source has
+    source: str = "jsonl"  # `jsonl`, `verifiers`, or your own class: `my_tasks.py:MyTasks`
+    args: dict[str, Any] = {}  # arguments of your own class
+    languages: list[str] = ["en"]  # [all] = every language the source has
     held_out_tasks: list[str] = []
     train_tasks: list[str] | None = None  # None = every task of the source except held-out
     items_per_task: int = 1000  # problems per task per pass over the training set
     problem_seed: int | None = None  # None = run.seed
-    min_level: int = 2  # rlvr_taskgen: lowest template review level used
-    # one for all tasks or {task: d}; rlvr_taskgen: 0 = default config, k = curriculum level k-1
-    difficulty: int | dict[str, int] = 0
+    difficulty: int | dict[str, int] = 0  # one for all tasks or {task: d}; the source defines it
     path: str | None = None  # jsonl: the training file
     matched: bool = False
     selector: Literal["off", "adaptive", "curriculum"] = "off"
     curriculum: CurriculumConfig = CurriculumConfig()
     verifiers: VerifiersConfig = VerifiersConfig()
+
+    @field_validator("source")
+    @classmethod
+    def _known_source(cls, v: str) -> str:
+        if v not in ("jsonl", "verifiers") and not all(v.rpartition(":")[::2]):
+            raise ValueError(f"tasks.source {v!r}: use jsonl, verifiers, or path/to/file.py:Class")
+        return v
 
     @field_validator("selector", mode="before")
     @classmethod

@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from conftest import write_jsonl
 from turbo_rl.cli import app
 from turbo_rl.config import Config, load_config
-from turbo_rl.controller import check_implemented, request_seed
+from turbo_rl.controller import check_implemented, make_source, request_seed
 from turbo_rl.tasks.base import eval_seeds
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,9 +65,13 @@ def _lines(path):
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
-def test_pilot_configs():
+def test_example_configs(monkeypatch):
+    monkeypatch.chdir(ROOT)  # their tasks.source is a path from the repository
     for name in ("sync", "strict", "carryover"):
-        check_implemented(load_config(ROOT / "configs" / f"pilot_{name}.yaml"))
+        cfg = load_config(ROOT / "configs" / f"{name}.yaml")
+        check_implemented(cfg)
+        source = make_source(cfg)
+        assert set(cfg.tasks.held_out_tasks) < set(source.tasks())
 
 
 def test_bad_settings_fail_at_start(tmp_path, monkeypatch):
@@ -80,7 +84,7 @@ def test_bad_settings_fail_at_start(tmp_path, monkeypatch):
     assert not (tmp_path / "example").exists()
     with pytest.raises(ValueError, match="carryover needs model.lora"):
         check_implemented(Config(mode="carryover"))
-    res = runner.invoke(app, ["train", str(ROOT / "configs" / "pilot_sync.yaml"),
+    res = runner.invoke(app, ["train", str(ROOT / "configs" / "sync.yaml"),
                               "--resume", str(tmp_path)])
     assert isinstance(res.exception, FileNotFoundError)
 

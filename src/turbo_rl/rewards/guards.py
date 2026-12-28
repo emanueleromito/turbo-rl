@@ -1,4 +1,4 @@
-"""Reward guards. The defaults reproduce the pilot's reward (`train_grpo.py` in rlvr-taskgen):
+"""Reward guards. With the defaults:
 
     paid = (score if working >= min_chars else 0) + (bonus if well-formed and working >= min_chars)
 

@@ -161,14 +161,14 @@ column is YAML `null` (Python `None`).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `tasks.source` | `Literal["rlvr_taskgen", "jsonl", "verifiers"]` | `rlvr_taskgen` | where problems and checkers come from |
-| `tasks.languages` | `list[str]` | `[en, it, de]` | [all] = every language the source has |
+| `tasks.source` | `str` | `jsonl` | `jsonl`, `verifiers`, or your own class: `my_tasks.py:MyTasks` |
+| `tasks.args` | `dict[str, Any]` | `{}` | arguments of your own class |
+| `tasks.languages` | `list[str]` | `[en]` | [all] = every language the source has |
 | `tasks.held_out_tasks` | `list[str]` | `[]` | tasks used only in evaluation, never in training |
 | `tasks.train_tasks` | `list[str] \| None` | `null` | None = every task of the source except held-out |
 | `tasks.items_per_task` | `int` | `1000` | problems per task per pass over the training set |
 | `tasks.problem_seed` | `int \| None` | `null` | None = run.seed |
-| `tasks.min_level` | `int` | `2` | rlvr_taskgen: lowest template review level used |
-| `tasks.difficulty` | `int \| dict[str, int]` | `0` | one level for all tasks or {task: level}; rlvr_taskgen: 0 = default config, k = curriculum level k-1 |
+| `tasks.difficulty` | `int \| dict[str, int]` | `0` | one for all tasks or {task: d}; the source defines it |
 | `tasks.path` | `str \| None` | `null` | jsonl: the training file |
 | `tasks.matched` | `bool` | `false` | forces `selector: off`, so the problem order does not depend on answers |
 | `tasks.selector` | `Literal["off", "adaptive", "curriculum"]` | `off` | `off`, `adaptive` (weights by solve share) or `curriculum` (pass-rate gates) |

@@ -10,7 +10,7 @@ tasks: {selector: adaptive}     # sample buckets with no signal less often
 
 ```yaml
 tasks:
-  source: rlvr_taskgen
+  source: "examples/arithmetic.py:Arithmetic"
   difficulty: 1                 # promote needs difficulty >= 1
   selector: curriculum
   curriculum: {easy: 0.9, hard: 0.0, promote: true, promote_at: 0.8}
