@@ -19,12 +19,6 @@ Main ideas:
 [Known limits](limits.md){ .md-button }
 [Roadmap](roadmap.md){ .md-button }
 
-## Result so far
-
-On Qwen3-4B with 2 x A100 80 GB, a step took 18.1 s against 31.1 s for TRL (1.72x), or 24.9 s
-(1.25x) when turbo-rl also trains the groups that carry no signal. This is one run per setting: one
-seed, 15 steps. [Full table and caveats](results.md).
-
 ## Features
 
 - Over-request and a long queue: slow prompts are delayed, never dropped.

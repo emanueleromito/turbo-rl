@@ -21,7 +21,6 @@
   <a href="https://emanueleromito.github.io/turbo-rl/">Documentation</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/getting-started/first-run/">Quickstart</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/how-it-works/">How it works</a> ·
-  <a href="https://emanueleromito.github.io/turbo-rl/results/">Results</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/limits/">Known limits</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/roadmap/">Roadmap</a>
 </p>
@@ -35,8 +34,6 @@ In GRPO the model writes several answers to each prompt, a program scores them, 
 turbo-rl fills that time. Generation (vLLM) and training (PyTorch) share each GPU, so the same code runs on one card or on several, and a step doesn't wait for its slowest answers. Groups where every answer got the same score teach the model nothing, so they are not trained on.
 
 It also measures itself. A profiler is always on and splits every GPU-second into generating, training, syncing or idle, so you can see what you are paying for. The same profiler can wrap other trainers, which is how we compare with TRL.
-
-On Qwen3-4B with two A100s, a step took 18.1 s against 31.1 s for TRL. That is one run per setting, one seed and 15 steps, and most of the gain comes from skipping the groups with no signal. [Results](#result-so-far) has the table.
 
 ## How it works
 
@@ -69,25 +66,11 @@ A first run without a GPU: [First run on the CPU](https://emanueleromito.github.
 **<https://emanueleromito.github.io/turbo-rl/>**
 
 - [Getting started](https://emanueleromito.github.io/turbo-rl/getting-started/installation/)
-- [Guides](https://emanueleromito.github.io/turbo-rl/guides/lora/): LoRA and QLoRA, carry-over, loss variants, several machines, resume
+- [Guides](https://emanueleromito.github.io/turbo-rl/guides/lora/)
 - [How it works](https://emanueleromito.github.io/turbo-rl/how-it-works/)
 - [Config reference](https://emanueleromito.github.io/turbo-rl/reference/config/)
 - [Known limits](https://emanueleromito.github.io/turbo-rl/limits/)
 - [Roadmap](https://emanueleromito.github.io/turbo-rl/roadmap/)
-
-## Result so far
-
-Qwen3-4B, LoRA, 2 x A100 80 GB, carry-over mode, against TRL 1.20.0 GRPO with vLLM colocated:
-
-| Run | s/step | Answer length (tokens) | Answer tokens per GPU-s | NVML util. % |
-|---|---|---|---|---|
-| turbo-rl, skips zero groups | 18.1 | 1040 | 1839 | 95 |
-| turbo-rl, trains all groups | 24.9 | 1041 | 1338 | 93 |
-| TRL, colocate | 31.1 | 1081 | 1110 | 93 |
-
-That is 1.72x faster per step, or 1.25x when turbo-rl also trains the groups that carry no signal.
-Each setting ran once: one seed, 15 steps, one model size, and held-out accuracy was not compared.
-[Setup and caveats](https://emanueleromito.github.io/turbo-rl/results/).
 
 ## Contributing
 

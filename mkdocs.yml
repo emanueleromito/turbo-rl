@@ -83,7 +83,6 @@ nav:
       - Config: reference/config.md
       - Metrics: reference/metrics.md
   - Project:
-      - Results: results.md
       - Known limits: limits.md
       - Roadmap: roadmap.md
       - "Design: multi-turn envs": design/multi-turn.md

@@ -9,7 +9,7 @@ not yet measured is under [Known limits](limits.md#not-measured).
 |---|---|
 | Run on two real machines | Code and the Modal arm `two-machines` are written; not run (needs a workspace allowing 16 GPUs) |
 | QLoRA that passes the agreement check | Runs, but the gap is 0.0765 nats against a limit of 0.02 ([details](guides/lora.md#qlora)) |
-| Fairer TRL comparisons: `sleep`, `dapo`, `async` | `scripts/train_trl.py --baseline ...` is written; not run |
+| More TRL baselines: `sleep`, `dapo`, `async` | `scripts/train_trl.py --baseline ...` is written; not run |
 | Multi-turn tasks with tools, agents and sandboxes | [Designed](design/multi-turn.md), not built. Single-turn verifiers envs work today |
 
 ## Later

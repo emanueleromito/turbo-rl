@@ -26,4 +26,4 @@ python scripts/compare_efficiency.py runs/turbo_run runs/trl_run \
 
 The price is required; 3.20 is only an example. The script prints a table, a JSON line and its
 SHA-256. On Modal the TRL arms are `big-trl`, `big-trl-sleep`, `big-trl-dapo` and
-`big-trl-async --gpus 2`. Only `big-trl` (colocate) has been run so far.
+`big-trl-async --gpus 2`.
