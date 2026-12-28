@@ -37,6 +37,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -314,8 +315,6 @@ def _wait_for_port(host: str, port: int, timeout_s: float) -> None:
             time.sleep(2)
 
 
-@app.function(gpu=TWO_GPU, volumes={"/vol": volume}, timeout=TIMEOUTS["two"])
-@modal.clustered(size=2)
 def run_two(seed: int, steps: int, token: str) -> str:
     """turbo-rl strict across two machines with `cluster.launcher: external`: every container
     starts one worker per GPU, the first also runs the controller. Speed only, no evals."""
@@ -362,6 +361,13 @@ def run_two(seed: int, steps: int, token: str) -> str:
     if rc:
         raise RuntimeError(f"{name}: training exited with {rc}")
     return f"{name}: {times}"
+
+
+# Modal checks every registered function against the workspace's GPU limit, so a workspace below
+# 16 GPUs could run no arm at all if this one were always registered.
+if not _local or any("two-machines" in a for a in sys.argv):
+    run_two = app.function(gpu=TWO_GPU, volumes={"/vol": volume}, timeout=TIMEOUTS["two"])(
+        modal.clustered(size=2)(run_two))
 
 
 @app.local_entrypoint()
