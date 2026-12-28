@@ -22,17 +22,26 @@ Tests that skip themselves on a CPU machine:
 
     .venv/Scripts/python.exe -m ruff check src tests scripts
 
-Line length 100, rules E, F and I (`pyproject.toml`). `make lint` checks `src` and `tests` only.
+Line length 100, rules E, F and I (`pyproject.toml`). `make lint` runs the same check.
 
 ## Config changes
 
-`docs/CONFIG.md` holds tables generated from `src/turbo_rl/config.py`. After changing a key, a
+`docs/reference/config.md` holds tables generated from `src/turbo_rl/config.py`. After changing a key, a
 default or a validator, run:
 
     PYTHONPATH=src .venv/Scripts/python.exe scripts/gen_config_docs.py --write
 
 `tests/test_config_docs.py` fails when the tables are stale or a key is missing. Edit the prose
 outside the generated block by hand; the script keeps it.
+
+## Docs site
+
+The pages live in `docs/`, the menu in `mkdocs.yml`. To see the site while you edit:
+
+    make docs-serve        # http://127.0.0.1:8000
+
+`make docs` builds it once and fails on a broken link. GitHub Actions publishes the site on every
+push to `main` (`.github/workflows/docs.yml`).
 
 ## Numbers in docs
 

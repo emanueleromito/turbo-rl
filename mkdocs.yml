@@ -1,0 +1,84 @@
+site_name: turbo-rl
+site_description: GRPO training for small GPU budgets, with a built-in GPU-time profiler
+site_url: https://emanueleromito.github.io/turbo-rl/
+repo_url: https://github.com/emanueleromito/turbo-rl
+repo_name: emanueleromito/turbo-rl
+edit_uri: edit/main/docs/
+
+exclude_docs: requirements.txt
+
+theme:
+  name: material
+  font: false  # system fonts: no requests to Google
+  icon:
+    logo: material/lightning-bolt
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - content.action.edit
+    - search.suggest
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle: {icon: material/weather-sunny, name: Light mode}
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Installation: getting-started/installation.md
+      - First run on the CPU: getting-started/first-run.md
+      - Run on a GPU: getting-started/gpu.md
+  - Guides:
+      - LoRA and QLoRA: guides/lora.md
+      - Carry-over mode: guides/carry-over.md
+      - Loss variants: guides/loss-variants.md
+      - Refill and curriculum: guides/refill-curriculum.md
+      - Engine/trainer agreement: guides/agreement.md
+      - Train on a verifiers env: guides/verifiers.md
+      - Several machines: guides/multi-machine.md
+      - Resume and restarts: guides/resume.md
+      - Control a running run: guides/control.md
+      - Logging backends: guides/logging.md
+      - Compare with TRL: guides/compare-trl.md
+  - How it works:
+      - how-it-works/index.md
+      - A training step: how-it-works/step.md
+      - Loss and agreement: how-it-works/loss.md
+      - Sampling: how-it-works/sampling.md
+      - Tasks, rewards and evaluation: how-it-works/tasks.md
+      - Checkpoints and restarts: how-it-works/checkpoints.md
+      - Control, logging and launchers: how-it-works/operations.md
+  - Reference:
+      - Config: reference/config.md
+      - Metrics: reference/metrics.md
+  - Project:
+      - Results: results.md
+      - Known limits: limits.md
+      - Roadmap: roadmap.md
+      - "Design: multi-turn envs": design/multi-turn.md

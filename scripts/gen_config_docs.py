@@ -1,12 +1,12 @@
-"""Print the config key tables of docs/CONFIG.md from src/turbo_rl/config.py.
+"""Print the config key tables of docs/reference/config.md from src/turbo_rl/config.py.
 
 Walks the pydantic models from `Config` down. Type text and comments come from the source
 (ast + tokenize), defaults from the models themselves. A field with no comment needs a line in
 MEANINGS below; a MEANINGS line also replaces a comment that is too long for a table.
 
     python scripts/gen_config_docs.py            # print the tables
-    python scripts/gen_config_docs.py --write    # replace the generated block in docs/CONFIG.md
-    python scripts/gen_config_docs.py --check    # exit 1 when docs/CONFIG.md is out of date
+    python scripts/gen_config_docs.py --write    # update docs/reference/config.md
+    python scripts/gen_config_docs.py --check    # exit 1 when it is out of date
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from turbo_rl import config as cfg_mod  # noqa: E402
 
 SOURCE = Path(cfg_mod.__file__)
-DOC = ROOT / "docs" / "CONFIG.md"
+DOC = ROOT / "docs" / "reference" / "config.md"
 BEGIN = "<!-- BEGIN GENERATED: python scripts/gen_config_docs.py --write -->"
 END = "<!-- END GENERATED -->"
 
@@ -87,7 +87,7 @@ MEANINGS = {
                             "`mask`: w = 0 outside (MIS)",
     "loss.correction.cap": "upper bound of w",
     "loss.correction.floor": "lower bound of w (IcePop: token, mask, floor 0.5, cap 5.0)",
-    "loss.aggregation": "`token`, `sequence`, `prompt`, or `fixed` (Dr.GRPO); see ARCHITECTURE",
+    "loss.aggregation": "`token`, `sequence`, `prompt`, or `fixed` (Dr.GRPO)",
     "loss.objective": "`clip` (PPO), `cispo`, or `sapo`",
     "loss.clip_high": "upper clip; None = train.clip_epsilon",
     "loss.sapo_tau_pos": "SAPO temperature for positive advantages",
@@ -216,17 +216,17 @@ def generated_block(doc: str) -> str:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--write", action="store_true", help="update docs/CONFIG.md in place")
-    p.add_argument("--check", action="store_true", help="exit 1 if docs/CONFIG.md is stale")
+    p.add_argument("--write", action="store_true", help="update docs/reference/config.md in place")
+    p.add_argument("--check", action="store_true", help="exit 1 if it is stale")
     a = p.parse_args()
     body = tables()
     if a.write or a.check:
         doc = DOC.read_text(encoding="utf-8")
         if a.check:
             if generated_block(doc) != body:
-                raise SystemExit("docs/CONFIG.md is out of date: "
+                raise SystemExit("docs/reference/config.md is out of date: "
                                  "run python scripts/gen_config_docs.py --write")
-            print("docs/CONFIG.md is up to date")
+            print("docs/reference/config.md is up to date")
             return
         start, end = doc.index(BEGIN) + len(BEGIN), doc.index(END)
         DOC.write_text(doc[:start] + "\n\n" + body + "\n" + doc[end:], encoding="utf-8",

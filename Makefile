@@ -1,4 +1,4 @@
-.PHONY: install test lint report
+.PHONY: install test lint report docs docs-serve
 
 install:
 	uv venv --python 3.12 .venv
@@ -13,3 +13,9 @@ lint:
 report:
 	python experiments/first-gpu-runs/code/make_report_assets.py
 	cd experiments/first-gpu-runs/report && latexmk -pdf main.tex
+
+docs:
+	uvx --with-requirements docs/requirements.txt mkdocs build --strict
+
+docs-serve:
+	uvx --with-requirements docs/requirements.txt mkdocs serve

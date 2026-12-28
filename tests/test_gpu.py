@@ -2,7 +2,7 @@
 serving two LoRA adapters together, and QLoRA's engine-trainer gap.
 
 `turbo-rl train` stops with an error when the start-up agreement check fails
-(docs/ARCHITECTURE.md), so a zero exit code means it passed; its gap (`agreement_check_gap` in
+(docs/how-it-works/loss.md), so a zero exit code means it passed; its gap (`agreement_check_gap` in
 summary.json) and the per-step `agreement_gap` in steps.jsonl are checked against the limit.
 The end-of-run eval is cut to one seed per task in English.
 Runs on Modal with `modal run scripts/modal_run.py --arm gpu-test`; skipped without CUDA and vLLM.

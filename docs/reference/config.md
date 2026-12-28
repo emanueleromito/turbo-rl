@@ -6,7 +6,9 @@ default. An unknown key is an error, so a typo fails at load time.
 
 To check a file without starting a run:
 
-    python -c "from turbo_rl.config import load_config; print(load_config('my.yaml'))"
+```bash
+python -c "from turbo_rl.config import load_config; from turbo_rl.controller import check_implemented; check_implemented(load_config('my.yaml'))"
+```
 
 The run writes the full config, defaults filled in, to `<run_dir>/config.yaml`.
 
@@ -26,6 +28,7 @@ These are checked when the config loads (`config.py`):
 - `loss.correction`: `floor < cap` when both are set; `mode: mask` needs a cap or a floor.
 - `loss.clip_low`, `loss.clip_high`, `loss.overlong_buffer`, `loss.length_penalty` and
   `loss.max_staleness` must be >= 0.
+- `eval.every_steps`, `cluster.checkpoint_every_steps` and `rollout.temperature` must be above 0.
 - `loss.overlong_buffer` must be below `rollout.max_new_tokens`.
 
 These are checked when the run starts (`controller.check_implemented` and the components):
@@ -44,16 +47,14 @@ These are checked when the run starts (`controller.check_implemented` and the co
 - `model.quantize: nf4` needs a CUDA GPU.
 - A task in `tasks.held_out_tasks` is never used for training.
 
-Not checked: `eval.every_steps` and `cluster.checkpoint_every_steps` must be at least 1 (0
-divides by zero in the step loop), and `rollout.temperature` must be above 0 (the trainer
-divides by it). The control API checks these for `set`; the config loader does not.
-
 ## Keys
 
 The tables below are generated from `config.py` by `scripts/gen_config_docs.py`. Do not edit
 them by hand: change the comment in `config.py` (or the script's `MEANINGS`), then run
 
-    python scripts/gen_config_docs.py --write
+```bash
+python scripts/gen_config_docs.py --write
+```
 
 `tests/test_config_docs.py` fails when the tables are out of date. "null" in the Default
 column is YAML `null` (Python `None`).
@@ -135,7 +136,7 @@ column is YAML `null` (Python `None`).
 |---|---|---|---|
 | `loss.mismatch` | `Literal["stop", "correct", "warn"]` | `stop` | when the start agreement check fails: `stop`, `correct` (importance weights), or `warn` |
 | `loss.scale_rewards` | `Literal["group", "none"]` | `group` | none: r - group mean (Dr.GRPO) |
-| `loss.aggregation` | `Literal["token", "sequence", "prompt", "fixed"]` | `token` | `token`, `sequence`, `prompt`, or `fixed` (Dr.GRPO); see ARCHITECTURE |
+| `loss.aggregation` | `Literal["token", "sequence", "prompt", "fixed"]` | `token` | `token`, `sequence`, `prompt`, or `fixed` (Dr.GRPO) |
 | `loss.objective` | `Literal["clip", "cispo", "sapo"]` | `clip` | `clip` (PPO), `cispo`, or `sapo` |
 | `loss.clip_low` | `float \| None` | `null` | None = train.clip_epsilon; DAPO Clip-Higher: 0.2 / 0.28 |
 | `loss.clip_high` | `float \| None` | `null` | upper clip; None = train.clip_epsilon |

@@ -1,4 +1,4 @@
-"""docs/CONFIG.md's key tables must match scripts/gen_config_docs.py's output."""
+"""docs/reference/config.md's key tables must match scripts/gen_config_docs.py's output."""
 
 import importlib.util
 from pathlib import Path
@@ -16,9 +16,9 @@ def _gen():
 
 def test_config_md_tables_up_to_date():
     gen = _gen()
-    doc = (ROOT / "docs" / "CONFIG.md").read_text(encoding="utf-8")
+    doc = (ROOT / "docs" / "reference" / "config.md").read_text(encoding="utf-8")
     assert gen.generated_block(doc) == gen.tables(), (
-        "docs/CONFIG.md is out of date: run python scripts/gen_config_docs.py --write")
+        "docs/reference/config.md is out of date: run python scripts/gen_config_docs.py --write")
 
 
 def test_every_key_is_listed():

@@ -1,6 +1,7 @@
 runs/
 _local/
 .venv/
+site/
 __pycache__/
 *.pyc
 .pytest_cache/

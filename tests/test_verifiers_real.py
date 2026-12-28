@@ -1,5 +1,5 @@
 """tasks.source verifiers against the real verifiers package. Skipped when it is not installed
-(it is not a turbo-rl dependency); docs/TUTORIAL.md says how to run it."""
+(it is not a turbo-rl dependency); docs/guides/verifiers.md says how to run it."""
 
 import sys
 import textwrap

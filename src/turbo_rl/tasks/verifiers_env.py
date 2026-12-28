@@ -92,7 +92,7 @@ def check_env(vf, env, env_id: str, allow_judge: bool) -> None:
     if not isinstance(env, vf.SingleTurnEnv) or getattr(env, "max_turns", 1) != 1:
         raise NotImplementedError(
             f"verifiers env {env_id!r} ({type(env).__name__}) is multi-turn; turbo-rl runs "
-            "single-turn envs only (vf.SingleTurnEnv). See docs/TODO.md for the multi-turn design")
+            "single-turn envs only (vf.SingleTurnEnv). See docs/design/multi-turn.md")
     if getattr(env, "tool_defs", None):
         raise NotImplementedError(f"verifiers env {env_id!r} has tools; turbo-rl has no tool calls")
     if getattr(env, "message_type", "chat") != "chat":
@@ -107,7 +107,7 @@ def check_env(vf, env, env_id: str, allow_judge: bool) -> None:
         raise ValueError(
             f"verifiers env {env_id!r} uses judge rubrics {judges}: each answer is scored by a "
             "model call, which costs money and makes the judge's outputs part of training. "
-            "Set tasks.verifiers.allow_judge: true to use it (see docs/TUTORIAL.md)")
+            "Set tasks.verifiers.allow_judge: true to use it (see docs/guides/verifiers.md)")
 
 
 def _messages(prompt) -> list[dict]:

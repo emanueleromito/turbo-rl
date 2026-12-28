@@ -1,6 +1,6 @@
-# Limits
+# Known limits
 
-What turbo-rl does not do, does badly, or has not shown. Planned work is in [TODO.md](TODO.md).
+What turbo-rl does not do, does badly, or has not shown. Planned work is in the [roadmap](roadmap.md).
 
 ## Not measured
 
@@ -14,10 +14,10 @@ These parts are built and tested on the CPU, but have no GPU result yet:
 - Speculative decoding (`rollout.speculative_ngram_tokens`).
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`. The Modal arm `two-machines` is written but has not run.
-- The TRL baselines `sleep`, `dapo` and `async`. Only `colocate` has been run (see the README).
+- The TRL baselines `sleep`, `dapo` and `async`. Only `colocate` has been run (see [Results](results.md)).
 
 The only GPU evidence is one report: one seed, 15 steps, one model size
-(`experiments/first-gpu-runs/`). Its limits are in its own section 5 and in the README.
+(`experiments/first-gpu-runs/`). Its limits are in its own section 5 and in [Results](results.md).
 
 ## Speed
 
@@ -83,8 +83,6 @@ is left is rounding in the two forward passes, which code cannot remove.
 - The control API changes keys from the next step on. Only `train.learning_rate` is kept in the
   checkpoint. Setting `run.steps` to a step already passed ends the run after the current step,
   without the final evaluation.
-- `eval.every_steps: 0` or `cluster.checkpoint_every_steps: 0` passes the config check but fails
-  with a division by zero in the step loop. So does `rollout.temperature: 0`, in the trainer.
 
 ## Measurement
 
@@ -101,7 +99,7 @@ is left is rounding in the two forward passes, which code cannot remove.
 ## Tasks
 
 - rlvr-taskgen tasks carry that repository's limits: most non-English wording has not been
-  reviewed by native speakers (see its `docs/LIMITS.md`). Some difficulty levels fail to build for
+  reviewed by native speakers (see that repository's own docs). Some difficulty levels fail to build for
   a few tasks; `scripts/check_difficulty.py` lists them.
 - verifiers envs: single-turn only. Tool, image, multi-turn and group-scored envs are refused.
   `is_truncated` is always passed as False, so in eval a truncated reply can still score.
