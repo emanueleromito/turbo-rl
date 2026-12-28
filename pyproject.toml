@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "turbo-rl"
 version = "0.1.0"
-description = "RL post-training for small GPU budgets, with a built-in GPU-time profiler"
+description = "A GPU-optimized framework for training LLMs with GRPO"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

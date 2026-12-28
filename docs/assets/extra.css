@@ -1,0 +1,15 @@
+/* the logo's colour for links and buttons */
+[data-md-color-scheme] {
+  --md-typeset-a-color: #5b4cf5;
+}
+[data-md-color-scheme="slate"] {
+  --md-typeset-a-color: #9d93ff;
+}
+.md-typeset .md-button {
+  color: var(--md-typeset-a-color);
+}
+.md-typeset .md-button--primary {
+  color: #fff;
+  background-color: #5b4cf5;
+  border-color: #5b4cf5;
+}

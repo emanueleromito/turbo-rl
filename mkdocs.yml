@@ -1,5 +1,5 @@
 site_name: turbo-rl
-site_description: GRPO training for small GPU budgets, with a built-in GPU-time profiler
+site_description: A GPU-optimized framework for training LLMs with GRPO
 site_url: https://emanueleromito.github.io/turbo-rl/
 repo_url: https://github.com/emanueleromito/turbo-rl
 repo_name: emanueleromito/turbo-rl
@@ -10,8 +10,8 @@ exclude_docs: requirements.txt
 theme:
   name: material
   font: false  # system fonts: no requests to Google
-  icon:
-    logo: material/lightning-bolt
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
   features:
     - navigation.tabs
     - navigation.sections
@@ -25,12 +25,17 @@ theme:
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: indigo
+      primary: white
+      accent: deep purple
       toggle: {icon: material/weather-night, name: Dark mode}
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: indigo
+      primary: black
+      accent: deep purple
       toggle: {icon: material/weather-sunny, name: Light mode}
+
+extra_css:
+  - assets/extra.css
 
 plugins:
   - search

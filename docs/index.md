@@ -1,7 +1,9 @@
+![turbo-rl logo](assets/logo.svg){ width="110" }
+
 # turbo-rl
 
-turbo-rl trains language models with GRPO on tasks whose answers a program can check. It is
-built for small GPU budgets and records where every GPU-second goes.
+turbo-rl is a GPU-optimized framework for training LLMs with GRPO, on tasks whose answers a program
+can check. A built-in profiler records where every GPU-second goes.
 
 Main ideas:
 
