@@ -5,6 +5,8 @@
 turbo-rl is a GPU-optimized framework for training LLMs with GRPO, on tasks whose answers a program
 can check. A built-in profiler records where every GPU-second goes.
 
+[![How a turbo-rl step runs: the CPU side picks prompts, scores answers and sends finished groups; each GPU holds a vLLM engine that writes the answers and a trainer that updates the weights and copies them back to the engine](assets/architecture.svg)](assets/architecture.svg)
+
 Main ideas:
 
 - **One GPU does both jobs.** Each GPU holds a vLLM engine and a trainer rank (PyTorch DDP). The
