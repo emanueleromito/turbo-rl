@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import itertools
 import json
 import math
@@ -178,6 +179,9 @@ class VLLMEngine:
         if cfg.model.lora.enabled:
             kwargs |= lora_kwargs(cfg)
         kwargs |= quantization_kwargs(cfg)
+        if "quantization" in kwargs and not importlib.util.find_spec("vllm_bnb_plugin"):
+            raise RuntimeError("vLLM serves a 4-bit base only with vllm-bnb-plugin: install "
+                               "turbo-rl[qlora], or set model.engine_quantized: false")
         kwargs |= speculative_kwargs(cfg.rollout)
         self._llm = LLM(**kwargs)
         compat.probe(self._llm, full_weights=not cfg.model.lora.enabled)

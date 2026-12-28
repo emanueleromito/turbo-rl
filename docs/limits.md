@@ -6,18 +6,16 @@ What turbo-rl does not do, does badly, or has not shown. Planned work is in the 
 
 These parts are built and tested on the CPU, but have no GPU result yet:
 
-- The engine/trainer gap with QLoRA (`tests/test_gpu.py` measures it; not run).
-- The slowdown from serving two LoRA adapters at once, and so whether `train.carryover_drain` is
-  worth it (`tests/test_gpu.py`; not run).
 - The mismatch correction (`loss.mismatch: correct`) on a real vLLM run.
 - Any loss variant, refill, the adaptive selector or the curriculum on held-out accuracy.
-- Speculative decoding (`rollout.speculative_ngram_tokens`).
+- Whether speculative decoding (`rollout.speculative_ngram_tokens`) helps. In one 5-step run on
+  Qwen3-0.6B-Base it was slower: 1347 against 1656 tokens per second.
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`. The Modal arm `two-machines` is written but has not run.
 - The TRL baselines `sleep`, `dapo` and `async`. Only `colocate` has been run (see [Results](results.md)).
 
-The only GPU evidence is one report: one seed, 15 steps, one model size
-(`experiments/first-gpu-runs/`). Its limits are in its own section 5 and in [Results](results.md).
+The GPU evidence is the short checks in `tests/test_gpu.py` and one report: one seed, 15 steps,
+one model size (`experiments/first-gpu-runs/`). Its limits are in its own section 5 and in [Results](results.md).
 
 ## Speed
 
@@ -28,7 +26,7 @@ The only GPU evidence is one report: one seed, 15 steps, one model size
 - Skipping zero-advantage groups saves the most time on tasks the model always or never solves.
   On a balanced task mix the gain is smaller.
 - Carry-over with LoRA serves two adapters at once while old answers finish, which may slow the
-  engine. `train.carryover_drain` serves one version at a time instead, but the engine idles while
+  engine (4% on Qwen3-0.6B-Base, `tests/test_gpu.py`). `train.carryover_drain` serves one version at a time instead, but the engine idles while
   the last answers finish.
 - With full fine-tuning across machines, the gradient exchange is limited by the network. LoRA
   sends far less.
@@ -52,9 +50,11 @@ is left is rounding in the two forward passes, which code cannot remove.
   `check.agreement_max_gap` (0.02 nats) and `loss.mismatch` is `stop` (the default), or when the
   gap is NaN. With `correct` or `warn`, it only warns. The gap of each later step is logged and
   never stops the run.
-- A comment in `configs/big_carryover.yaml` says bf16 gave a gap of 0.029 on Qwen3-0.6B. No
-  script in this repo reproduces that number. The first GPU report measured 0.0105 with bf16 on
-  Qwen3-4B.
+- bf16 can fail the check on small models: the gap was 0.028 to 0.029 on Qwen3-0.6B-Base, against
+  0.0036 with fp16. The first GPU report measured 0.0105 with bf16 on Qwen3-4B.
+- **QLoRA does not pass the check.** The gap was 0.0765 nats with the 4-bit engine, above the 0.02
+  limit, for a reason not found yet. See [LoRA and QLoRA](guides/lora.md#qlora).
+- With `train.carryover_drain` the per-step gap is empty after step 1, because no answer is fresh.
 - With QLoRA and `model.engine_quantized: false`, the engine serves the bf16 base and the trainer
   the 4-bit one. The gap then holds the quantization error too, and the check may need a higher
   threshold.

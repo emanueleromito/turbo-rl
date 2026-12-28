@@ -47,7 +47,8 @@ trainer can see answers from older weights.
 
 Carry-over needs LoRA, or `train.carryover_drain: true` for full fine-tuning (a full model cannot
 be served in two versions at once). `tests/test_gpu.py` measures how much a second loaded adapter
-slows the engine and recommends drain above a 15% slowdown. That test has not been run yet.
+slows the engine and recommends drain above a 15% slowdown. It measured 4% on
+Qwen3-0.6B-Base (rank as in `configs/pilot_carryover.yaml`, one L4), so drain is not needed there.
 
 |  | Strict | Carry-over |
 |---|---|---|

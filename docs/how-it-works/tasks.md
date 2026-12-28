@@ -33,7 +33,7 @@ and on a task in `tasks.held_out_tasks` (never trained, in any language).
 
 The reward pool is a process pool of `min(4, cpu_count)` workers on each machine. Each answer has a
 timeout of `rewards.timeout_seconds` (5); a timeout or a checker error scores 0 and is counted.
-Each worker builds its source once when the pool starts (`warm()`), before any answer is timed.
+Each worker starts and builds its source once (`warm()`, if it has one) before any answer is timed.
 
 `rewards.guards` are applied in order (`rewards/guards.py`):
 

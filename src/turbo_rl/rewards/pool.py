@@ -22,9 +22,11 @@ def score_text(source, problem: Problem, text: str, tag_only: bool) -> float:
 
 
 def _warm(source, ready) -> None:
-    """Pool initializer for sources with a slow first use (`warm()`, e.g. verifiers envs)."""
+    """Pool initializer: load a source with a slow first use (`warm()`, e.g. verifiers envs),
+    then report that the worker has started."""
     try:
-        source.warm()
+        if hasattr(source, "warm"):
+            source.warm()
     except Exception:  # a dying initializer would be respawned forever; the answers fail instead
         pass
     ready.put(True)
@@ -49,9 +51,8 @@ class RewardPool:
 
     def _new_pool(self):
         ctx = mp.get_context("spawn")
-        if not hasattr(self.source, "warm"):
-            return ctx.Pool(self.workers)
-        # load in every worker before the first timed answer (a failed load fails the answers)
+        # Every worker starts and loads before the first timed answer: a slow process start would
+        # otherwise time out correct answers (a failed load fails the answers)
         ready = ctx.Queue()
         pool = ctx.Pool(self.workers, initializer=_warm, initargs=(self.source, ready))
         for _ in range(self.workers):

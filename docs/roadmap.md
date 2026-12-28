@@ -7,7 +7,8 @@ not yet measured is under [Known limits](limits.md#not-measured).
 
 | Item | Status |
 |---|---|
-| Run on two real machines | Code and the Modal arm `two-machines` are written; not run |
+| Run on two real machines | Code and the Modal arm `two-machines` are written; not run (needs a workspace allowing 16 GPUs) |
+| QLoRA that passes the agreement check | Runs, but the gap is 0.0765 nats against a limit of 0.02 ([details](guides/lora.md#qlora)) |
 | Fairer TRL comparisons: `sleep`, `dapo`, `async` | `scripts/train_trl.py --baseline ...` is written; not run |
 | Multi-turn tasks with tools, agents and sandboxes | [Designed](design/multi-turn.md), not built. Single-turn verifiers envs work today |
 
@@ -60,6 +61,6 @@ not yet measured is under [Known limits](limits.md#not-measured).
 | Live control API | [Control a running run](guides/control.md) |
 | W&B, TensorBoard and MLflow logging | [Logging backends](guides/logging.md) |
 | Evaluation pinned to one weight version | [Tasks, rewards and evaluation](how-it-works/tasks.md#evaluation) |
-| QLoRA | [LoRA and QLoRA](guides/lora.md#qlora) |
+| QLoRA (does not pass the agreement check yet) | [LoRA and QLoRA](guides/lora.md#qlora) |
 | Single-turn verifiers envs | [Train on a verifiers env](guides/verifiers.md) |
 | Carry-over that serves one version at a time (`train.carryover_drain`) | [Carry-over mode](guides/carry-over.md) |

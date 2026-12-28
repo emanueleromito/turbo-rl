@@ -32,6 +32,8 @@ wandb = ["wandb"]
 tensorboard = ["tensorboard"]
 mlflow = ["mlflow"]
 report = ["matplotlib"]
+# vLLM 0.35 serves bitsandbytes models only through this plugin
+qlora = ["bitsandbytes", "vllm-bnb-plugin==0.0.3; sys_platform == 'linux'"]
 trl = ["trl==1.20.0"]
 dev = ["pytest", "ruff"]
 

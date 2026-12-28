@@ -10,7 +10,7 @@ This costs money. Nothing here runs unless you call `modal run`.
     modal run --detach scripts/modal_run.py --arm adaptive --seed 1  # strict, adaptive selector
     modal run --detach scripts/modal_run.py --arm B --gpus 2         # goes to armB2-s1
     modal run --detach scripts/modal_run.py --arm B --steps 50       # speed only, no evals
-    modal run --detach scripts/modal_run.py --arm B --dtype fp16     # goes to armB-s1-fp16
+    modal run --detach scripts/modal_run.py --arm B --dtype bf16     # goes to armB-s1-bf16
     modal run scripts/modal_run.py --arm big-download                # CPU only: fetch the 4B model
     modal run --detach scripts/modal_run.py --arm big-turbo          # Qwen3-4B carryover, no evals
     modal run --detach scripts/modal_run.py --arm big-turbo-zero     # also trains zero-adv. groups
@@ -26,9 +26,10 @@ This costs money. Nothing here runs unless you call `modal run`.
 
 The image is the pilot's (rlvr-taskgen `experiments/multilingual-rl/code/modal_train.py`) plus this
 repo, and is the same for every arm. Results go to the `turbo-rl-runs` volume under
-/runs/arm<arm><gpus if more than 1>-s<seed><-Nsteps with --steps><-fp16>/; `times.json` there keeps
-model download, training and each eval apart. turbo-rl's own eval is off here: the pilot's evals
-cover the same tasks. Every run has a timeout (TIMEOUTS), which caps what it can cost.
+/runs/arm<arm><gpus if more than 1>-s<seed><-Nsteps with --steps><-dtype with --dtype>/;
+`times.json` there keeps model download, training and each eval apart. turbo-rl's own eval is off
+here: the pilot's evals cover the same tasks. Every run has a timeout (TIMEOUTS), which caps what
+it can cost.
 """
 
 from __future__ import annotations
@@ -67,7 +68,8 @@ TASKGEN = _find_taskgen(ROOT) if _local else Path(REMOTE_TASKGEN)
 VLLM_VERSION = "0.35.0"
 TRL_VERSION = "1.20.0"
 FASTTEXT = "fasttext-wheel==0.9.2"
-BITSANDBYTES = "bitsandbytes==0.51.0"  # QLoRA (model.quantize); not in the pilot's image
+# QLoRA (model.quantize); not in the pilot's image
+QLORA = ("bitsandbytes==0.51.0", "vllm-bnb-plugin==0.0.3")
 GPU = "L4"
 BASE = ("Qwen/Qwen3-0.6B-Base", "da87bfb608c14b7cf20ba1ce41287e8de496c0cd")
 LID_URL = "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin"
@@ -111,7 +113,7 @@ PILOT_EVALS = {
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .pip_install(f"vllm=={VLLM_VERSION}", f"trl=={TRL_VERSION}", FASTTEXT, BITSANDBYTES)
+    .pip_install(f"vllm=={VLLM_VERSION}", f"trl=={TRL_VERSION}", FASTTEXT, *QLORA)
     .add_local_dir(TASKGEN, REMOTE_TASKGEN, copy=True, ignore=IGNORE)
     .run_commands(f"pip install -e {REMOTE_TASKGEN}")
     .add_local_dir(ROOT, REMOTE, copy=True, ignore=IGNORE)
@@ -134,7 +136,7 @@ def _sh(cmd: list[str], env: dict, cwd: str | None = None) -> int:
 
 
 def _override(src: Path, dst: Path, name: str, seed: int, steps: int, model: str,
-              changes: dict, dtype: str = "bf16") -> None:
+              changes: dict, dtype: str = "") -> None:
     import yaml
 
     cfg = yaml.safe_load(src.read_text(encoding="utf-8")) or {}
@@ -142,7 +144,9 @@ def _override(src: Path, dst: Path, name: str, seed: int, steps: int, model: str
         raise SystemExit(f"{src} names a model other than {BASE[0]}")
     cfg.setdefault("run", {}).update(name=name, seed=seed, steps=steps, output_dir="/vol/runs")
     # pinned local snapshot instead of a hub name; a revision would not apply to a local path
-    cfg.setdefault("model", {}).update(name=model, revision=None, dtype=dtype)
+    cfg.setdefault("model", {}).update(name=model, revision=None)
+    if dtype:  # else the config's own
+        cfg["model"]["dtype"] = dtype
     cfg.setdefault("eval", {})["seeds_per_task"] = 0  # the pilot's evals run instead
     for section, values in changes.items():
         cfg.setdefault(section, {}).update(values)
@@ -151,7 +155,7 @@ def _override(src: Path, dst: Path, name: str, seed: int, steps: int, model: str
 
 @app.function(gpu=GPU, volumes={"/vol": volume}, timeout=TIMEOUTS["full"])
 def run(arm: str, seed: int, gpus: int = 1, steps: int = FULL_STEPS,
-        dtype: str = "bf16") -> str:
+        dtype: str = "") -> str:
     import os
     import urllib.request
 
@@ -172,7 +176,7 @@ def run(arm: str, seed: int, gpus: int = 1, steps: int = FULL_STEPS,
 
     short = steps < FULL_STEPS
     name = f"arm{arm}{gpus if gpus > 1 else ''}-s{seed}{f'-{steps}steps' if short else ''}"
-    name += "" if dtype == "bf16" else f"-{dtype}"
+    name += f"-{dtype}" if dtype else ""
     out = Path("/vol/runs") / name
     out.mkdir(parents=True, exist_ok=True)
 
@@ -372,7 +376,7 @@ if not _local or any("two-machines" in a for a in sys.argv):
 
 @app.local_entrypoint()
 def main(arm: str, seed: int = 1, gpus: int = 1, steps: int = FULL_STEPS,
-         dtype: str = "bf16"):
+         dtype: str = ""):
     if arm == "big-download":
         print(download_big.remote())
         return
@@ -382,7 +386,7 @@ def main(arm: str, seed: int = 1, gpus: int = 1, steps: int = FULL_STEPS,
         print(run_two.remote(seed, min(steps, TWO_STEPS), secrets.token_hex(32)))
         return
     if arm in BIG_ARMS:
-        if not 1 <= gpus <= BIG_MAX_GPUS or dtype != "bf16" or steps < 1:
+        if not 1 <= gpus <= BIG_MAX_GPUS or dtype or steps < 1:
             raise SystemExit(f"the big arms run on 1 to {BIG_MAX_GPUS} GPUs, in bf16, "
                              "for at least 1 step")
         if arm == "big-trl-async" and gpus != 2:
@@ -398,8 +402,8 @@ def main(arm: str, seed: int = 1, gpus: int = 1, steps: int = FULL_STEPS,
         raise SystemExit(f"arm {arm} runs on one GPU")
     if not 0 < steps <= FULL_STEPS:
         raise SystemExit(f"--steps must be from 1 to {FULL_STEPS}")
-    if dtype not in ("bf16", "fp16") or (dtype == "fp16" and arm not in CONFIGS):
-        raise SystemExit("--dtype must be bf16, or fp16 for a turbo-rl arm")
+    if dtype and (dtype not in ("bf16", "fp16") or arm not in CONFIGS):
+        raise SystemExit("--dtype is bf16 or fp16, for a turbo-rl arm (default: its config's)")
     kind = "gpu-test" if arm == "gpu-test" else "short" if steps < FULL_STEPS else "full"
     fn = run.with_options(gpu=GPU if gpus == 1 else f"{GPU}:{gpus}", timeout=TIMEOUTS[kind])
     print(fn.remote(arm, seed, gpus, steps, dtype))

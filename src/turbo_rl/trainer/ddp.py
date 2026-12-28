@@ -98,8 +98,8 @@ def add_lora(model, cfg, adapter_name: str = "default"):
 
 def quantization_config(cfg):
     """bitsandbytes settings of the 4-bit base, or None. NF4 with double quantization, computed
-    in the run dtype: what vLLM's in-flight bitsandbytes loader is believed to use (not checked
-    against its source; `tests/test_gpu.py` measures the gap)."""
+    in the run dtype: the same as vLLM's in-flight loader (vllm-bnb-plugin 0.0.3,
+    `bitsandbytes_loader.py`: `quantize_4bit(compress_statistics=True, quant_type="nf4")`)."""
     if cfg.model.quantize == "none":
         return None
     from transformers import BitsAndBytesConfig

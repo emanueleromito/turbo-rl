@@ -33,7 +33,7 @@ seed, 15 steps. [Full table and caveats](results.md).
 - Straggler stop for the longest answers (off by default).
 - Loss variants: Dr.GRPO, DAPO Clip-Higher and overlong shaping, CISPO, SAPO, length penalty.
 - Engine/trainer agreement check, and TIS/MIS/IcePop-style mismatch correction.
-- Full fine-tuning, LoRA and QLoRA (`model.quantize: nf4`).
+- Full fine-tuning and LoRA; QLoRA is experimental (`model.quantize: nf4`).
 - Task sources: rlvr-taskgen (multilingual Reasoning Gym fork), a JSONL file, or a single-turn
   verifiers env.
 - Launchers: local, ssh, slurm, external.
