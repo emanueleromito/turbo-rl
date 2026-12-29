@@ -1,7 +1,8 @@
 # turbo-rl
 
-In GRPO, a few slow answers hold up every training step. turbo-rl trains on the finished ones while
-it waits.
+turbo-rl is a framework for training LLMs with GRPO. Its key features are generation and training on
+the same GPU, steps that don't wait for the slowest answers, and a built-in profiler that shows where
+the GPU time goes.
 
 [![How a turbo-rl step runs: the CPU side picks prompts, scores answers and sends finished groups; each GPU holds a vLLM engine that writes the answers and a trainer that updates the weights and copies them back to the engine](assets/architecture.svg)](assets/architecture.svg)
 
