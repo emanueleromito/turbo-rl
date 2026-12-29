@@ -11,6 +11,8 @@ def group_version(group: list[Rollout]) -> int:
 
 
 class TrajectoryBuffer:
+    """Scored groups waiting to be trained on, oldest first."""
+
     def __init__(self) -> None:
         self.groups: list[list[Rollout]] = []
 
@@ -18,6 +20,7 @@ class TrajectoryBuffer:
         return len(self.groups)
 
     def add(self, group: list[Rollout]) -> None:
+        """Add a scored group."""
         self.groups.append(group)
 
     def take(self, n: int) -> list[list[Rollout]]:

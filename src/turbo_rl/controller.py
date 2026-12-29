@@ -79,6 +79,7 @@ def count_params(cfg) -> int | None:
 
 
 def make_source(cfg):
+    """The task source named by `tasks.source`."""
     if cfg.tasks.source == "jsonl":
         from turbo_rl.tasks.jsonl import JsonlSource
 
@@ -95,6 +96,7 @@ def make_source(cfg):
 
 
 def make_engine(cfg, tokenizer):
+    """The engine named by `rollout.backend`."""
     if cfg.rollout.backend == "hf":
         from turbo_rl.engine.hf import HFEngine
 
@@ -116,12 +118,14 @@ def make_backends(cfg, tokenizer):
 
 
 def load_tokenizer(cfg):
+    """The model's tokenizer."""
     from transformers import AutoTokenizer
 
     return AutoTokenizer.from_pretrained(cfg.model.name, revision=cfg.model.revision)
 
 
 def train_tasks(cfg, source) -> list[str]:
+    """The tasks to train on: `tasks.train_tasks`, or every task that is not held out."""
     held = cfg.tasks.held_out_tasks
     return cfg.tasks.train_tasks or [t for t in source.tasks() if t not in held]
 

@@ -65,10 +65,12 @@ class EventLog:
         self._file.write(json.dumps(event) + "\n")
 
     def interval(self, kind: str, start: float) -> None:
+        """Record an interval from `start` until now."""
         with self._lock:
             self._add(["interval", kind, start, time.monotonic()])
 
     def slots(self, busy: int, max_slots: int) -> None:
+        """Record how many decode slots are busy."""
         with self._lock:
             self._add(["slots", time.monotonic(), busy, max_slots])
 
@@ -93,12 +95,15 @@ class EventLog:
 
 
 class Worker:
+    """The worker process: runs the operations the controller asks for."""
+
     def __init__(self, address: str, gpu: int, token: str) -> None:
         self.address, self.gpu, self.token = address, gpu, token
         self.engine = self.trainer = self.pool = None
         self.groups: set[int] = set()
 
     async def run(self) -> None:
+        """Connect to the controller and serve it until the run ends."""
         self.loop, self.stopped = asyncio.get_running_loop(), asyncio.Event()
         self.train_thread = ThreadPoolExecutor(1)
         self.score_thread = ThreadPoolExecutor(1)
@@ -187,6 +192,7 @@ class Worker:
     # -- trainer thread ----------------------------------------------------------------------
 
     def op_init(self, body: dict) -> int:
+        """Build the engine, the trainer rank and the reward pool."""
         from turbo_rl.config import Config
         from turbo_rl.controller import load_tokenizer, make_engine, make_source
         from turbo_rl.rewards.guards import make_guards
@@ -210,44 +216,54 @@ class Worker:
         return self.engine.max_slots
 
     def op_accumulate(self, body) -> None:
+        """`Trainer.accumulate` on this rank."""
         start = time.monotonic()
         self.trainer.accumulate(*body)
         self.log.interval("train", start)
 
     def op_finish_step(self, _) -> tuple[dict, int]:
+        """`Trainer.finish_step` on this rank."""
         start = time.monotonic()
         stats = self.trainer.finish_step()
         self.log.interval("train", start)
         return stats, self.trainer.version
 
     def op_logps(self, rollouts) -> list:
+        """`Trainer.logps` on this rank."""
         return self.trainer.logps(rollouts)
 
     def op_load_weights(self, version: int) -> None:
+        """Copy the trainer's weights into the engine on the same GPU."""
         start = time.monotonic()
         self.engine.load_weights(version, self.trainer.weights())
         self.log.interval("sync", start)
 
     def op_unload_version(self, version: int) -> None:
+        """Unload a weight version from the engine."""
         self.engine.unload_version(version)
 
     def op_state_dict(self, _) -> dict:
+        """The trainer state, for a checkpoint."""
         return self.trainer.state_dict()
 
     def op_load_state_dict(self, state: dict) -> int:
+        """Load a checkpoint's trainer state."""
         self.trainer.load_state_dict(state)
         return self.trainer.version
 
     def op_set_learning_rate(self, lr: float) -> None:
+        """Change the learning rate."""
         self.trainer.set_learning_rate(lr)
 
     def op_save_pretrained(self, path: str) -> None:
+        """Write the final model."""
         from turbo_rl.controller import _save_final
 
         _save_final(self.trainer, Path(path))
 
 
 def run_worker(address: str, gpu: int) -> None:
+    """Run one worker until the controller stops it. This is what `turbo-rl worker` calls."""
     token = os.environ.pop("TURBO_RL_TOKEN", None)
     if not token:
         raise RuntimeError("TURBO_RL_TOKEN is not set: it must hold the controller's run token")

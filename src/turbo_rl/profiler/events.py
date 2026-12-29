@@ -34,6 +34,8 @@ class _Slot:
 
 @dataclass
 class EventRecorder:
+    """Collects what the GPUs did, and turns it into per-step figures."""
+
     clock: callable = time.monotonic
     intervals: list[_Interval] = field(default_factory=list)
     slots: list[_Slot] = field(default_factory=list)
@@ -42,14 +44,17 @@ class EventRecorder:
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def begin_step(self, step: int, t: float | None = None) -> None:
+        """Mark the start of a step."""
         with self._lock:
             self.steps[step] = [self.clock() if t is None else t, float("nan")]
 
     def end_step(self, step: int, t: float | None = None) -> None:
+        """Mark the end of a step."""
         with self._lock:
             self.steps[step][1] = self.clock() if t is None else t
 
     def interval(self, gpu: int, kind: str, start: float, end: float) -> None:
+        """Record that a GPU was generating, training or syncing from `start` to `end`."""
         if kind not in KINDS:
             raise ValueError(f"unknown interval kind {kind!r}")
         with self._lock:
@@ -57,6 +62,7 @@ class EventRecorder:
 
     @contextmanager
     def span(self, gpu: int, kind: str):
+        """Record the time spent inside a `with` block as an interval."""
         start = self.clock()
         try:
             yield
@@ -64,17 +70,21 @@ class EventRecorder:
             self.interval(gpu, kind, start, self.clock())
 
     def sample_slots(self, gpu: int, busy: int, max_slots: int, t: float | None = None) -> None:
+        """Record how many decode slots are busy."""
         with self._lock:
             self.slots.append(_Slot(gpu, self.clock() if t is None else t, busy, max_slots))
 
     def add_tokens(self, n: int, t: float | None = None) -> None:
+        """Count generated tokens."""
         with self._lock:
             self.tokens.append((self.clock() if t is None else t, n))
 
     def gpus(self) -> list[int]:
+        """Every GPU seen so far."""
         return sorted({i.gpu for i in self.intervals} | {s.gpu for s in self.slots})
 
     def step_metrics(self) -> list[dict]:
+        """One dict per step: time split, slot fill, bubble ratio, tokens per second."""
         out = []
         gpus = self.gpus()
         for step, (t0, t1) in sorted(self.steps.items()):

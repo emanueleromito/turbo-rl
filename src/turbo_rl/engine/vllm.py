@@ -7,7 +7,7 @@ Source read for each call (vLLM 0.35.0 sdist, TRL 1.20.0 wheel):
 - `llm.enqueue(prompts, params, use_tqdm=False) -> list[str]`: vllm `entrypoints/llm.py`; it sets
   `output_kind=FINAL_ONLY` and adds the requests without running them
   (`entrypoints/common/offline.py` `_add_request`). The ids it returns are internal,
-  "<external>-<8 random chars>" (`v1/engine/input_processor.py` `assign_request_id`), while
+  "`<external>`-<8 random chars>" (`v1/engine/input_processor.py` `assign_request_id`), while
   `RequestOutput.request_id` is the external one (`v1/engine/output_processor.py`), so requests
   are keyed by the external id.
 - `busy_slots`: `llm_engine.engine_core` is an `InprocClient` (multiprocessing off) whose
@@ -153,6 +153,8 @@ class _Group:
 
 
 class VLLMEngine:
+    """The `vllm` backend: a vLLM engine in the trainer's own process, on the same GPU."""
+
     def __init__(self, cfg, tokenizer) -> None:
         from vllm import LLM
 

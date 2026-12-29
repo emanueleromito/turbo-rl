@@ -31,10 +31,13 @@ NEEDS = {
 
 
 class VLLMCompatError(RuntimeError):
+    """The installed vLLM is not one the engine can use."""
+
     pass
 
 
 def installed_version() -> str | None:
+    """The installed vLLM version, or None."""
     try:
         return metadata.version("vllm")
     except metadata.PackageNotFoundError:
@@ -56,6 +59,7 @@ def check_version(version: str | None = None) -> None:
 
 
 def get(llm, name: str):
+    """The vLLM internal called `name` in `PATHS`."""
     obj = llm
     for part in PATHS[name].split("."):
         try:
@@ -81,5 +85,5 @@ def probe(llm, full_weights: bool) -> None:
 
 
 def external_id(internal_id: str) -> str:
-    """vLLM 0.35 internal ids are "<external>-<8 random chars>"."""
+    """vLLM 0.35 internal ids are "`<external>`-<8 random chars>"."""
     return internal_id.rsplit("-", 1)[0]

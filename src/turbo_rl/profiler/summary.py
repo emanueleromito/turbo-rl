@@ -11,6 +11,7 @@ _PACKAGES = ("turbo-rl", "torch", "transformers", "peft", "vllm", "trl", "pynvml
 
 
 def package_versions() -> dict[str, str | None]:
+    """Installed versions of the packages that matter for a run. None if not installed."""
     out = {}
     for p in _PACKAGES:
         try:
@@ -55,6 +56,7 @@ def profile_summary(
     samples: list[dict],
     nvml_unavailable: str | None = None,
 ) -> dict:
+    """The `summary.json` of `turbo-rl profile`."""
     nv = nvml_summary(samples)
     gpus = nv.get("nvml_gpus")
     return {
@@ -75,6 +77,7 @@ def profile_summary(
 
 
 def write_json(path: str | Path, data: dict) -> None:
+    """Write `data` as indented JSON, creating the directory if needed."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 

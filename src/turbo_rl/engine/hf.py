@@ -5,7 +5,7 @@ prompt. Each sample draws from its own generator seeded with `sample_seed(seed, 
 vLLM engine seeds its requests. Sampling is plain temperature sampling (no top-p, no top-k);
 `greedy=True` takes the arg-max instead (evaluation).
 
-With LoRA each weight version is a peft adapter "v<version>" on one base model, chosen before each
+With LoRA each weight version is a peft adapter "v`<version>`" on one base model, chosen before each
 forward. A group keeps the version that was the newest when it was submitted.
 """
 
@@ -46,6 +46,8 @@ class _Group:
 
 
 class HFEngine:
+    """The `hf` backend: plain transformers generation. Slow, for tests and CPU runs."""
+
     def __init__(self, cfg, tokenizer, model=None) -> None:
         if model is None:
             from transformers import AutoModelForCausalLM

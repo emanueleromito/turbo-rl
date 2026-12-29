@@ -12,7 +12,7 @@ from turbo_rl.config import load_config
 from turbo_rl.profiler.nvml import NvmlSampler
 from turbo_rl.profiler.summary import profile_summary, write_json
 
-app = typer.Typer(add_completion=False, help="RL post-training for small GPU budgets.")
+app = typer.Typer(add_completion=False, help="Train language models with GRPO.")
 
 
 @app.command()

@@ -6,8 +6,8 @@ the GPU time goes.
 
 [![How a turbo-rl step runs: the CPU side picks prompts, scores answers and sends finished groups; each GPU holds a vLLM engine that writes the answers and a trainer that updates the weights and copies them back to the engine](assets/architecture.svg)](assets/architecture.svg)
 
-[Get started](guides/installation.md){ .md-button .md-button--primary }
-[Guides](guides/index.md){ .md-button }
+[Guides](guides/index.md){ .md-button .md-button--primary }
+[API reference](reference/index.md){ .md-button }
 
 ## Features
 

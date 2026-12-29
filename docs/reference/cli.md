@@ -1,0 +1,99 @@
+# Command line
+
+`turbo-rl --help` lists the commands, and `turbo-rl <command> --help` shows the options of one.
+
+## turbo-rl train
+
+```bash
+turbo-rl train CONFIG [--resume RUN_DIR]
+```
+
+Run a training on every visible GPU.
+
+| Argument | Meaning |
+|---|---|
+| `CONFIG` | The YAML file ([keys](config.md)) |
+| `--resume RUN_DIR` | Go on from the newest good checkpoint in this run directory. The run's name and output directory come from it |
+
+Prints the run directory when it is done.
+
+## turbo-rl report
+
+```bash
+turbo-rl report RUN_DIR... [--target REWARD]
+```
+
+One row per run, columns separated by tabs.
+
+| Argument | Meaning |
+|---|---|
+| `RUN_DIR...` | One or more finished runs |
+| `--target REWARD` | Fill `time_to_target_s`: training seconds until the 20-step mean reward first reached this |
+
+Columns: `run`, `steps`, `wall_clock_s`, `gpu_hours`, `step_time_mean_s`, `generate`, `train`,
+`sync`, `idle`, `slot_fill_mean`, `bubble_ratio_mean`, `tokens_per_s`, `reward_mean_last20`,
+`agreement_check_gap`, `time_to_target_s`, then one `eval:<split>` column per evaluation split, from
+the last evaluation. They are explained under [Run files](files.md#summaryjson).
+
+## turbo-rl eval
+
+```bash
+turbo-rl eval RUN_DIR
+```
+
+Evaluate `final/` again with the run's own config. Prints the accuracy per split and appends rows
+marked `rerun: true` to `eval.jsonl`. The run must have been made with `run.save_final: true`.
+
+## turbo-rl ctl
+
+```bash
+turbo-rl ctl RUN_DIR COMMAND [KEY=VALUE...]
+```
+
+Send a command to a running training. It needs `control.enabled: true` in the run's config and the
+same `TURBO_RL_TOKEN` in this shell.
+
+| Command | Effect |
+|---|---|
+| `status` | Print the step and what is pending |
+| `pause` | Hold the run after the current step |
+| `resume` | Let it go on |
+| `checkpoint` | Write a checkpoint after the current step |
+| `stop` | Write a checkpoint after the current step, then end the run without `final/` |
+| `set KEY=VALUE...` | Change [these keys](config.md#keys-the-control-api-can-change) from the next step on |
+
+Prints the reply as JSON. The same commands are available over [HTTP](http.md).
+
+## turbo-rl profile
+
+```bash
+turbo-rl profile [--name NAME] [--output-dir DIR] -- COMMAND...
+```
+
+Run any command and sample the GPUs while it runs.
+
+| Argument | Meaning |
+|---|---|
+| `--name NAME` | Name of the run directory. Default: `profile_` and the time |
+| `--output-dir DIR` | Parent directory. Default: `runs` |
+| `COMMAND...` | The command to measure, after `--` |
+
+Writes `gpu.jsonl` and `summary.json`, and exits with the command's own exit code.
+
+## turbo-rl worker
+
+```bash
+turbo-rl worker --controller HOST:PORT --gpu INDEX
+```
+
+Run one worker of a run on several GPUs. The launchers `local`, `ssh` and `slurm` call this for you;
+with `external` you [start it yourself](../guides/multi-machine.md#anything-else). The token is read
+from `TURBO_RL_TOKEN`.
+
+## Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `CUDA_VISIBLE_DEVICES` | The GPUs a run may use |
+| `TURBO_RL_TOKEN` | Secret for the control API and for `cluster.launcher: external`. Set the same value on every side |
+| `TURBO_RL_VLLM_ANY_VERSION` | `1`: start on a vLLM version other than the pinned one. The internal paths are still checked |

@@ -92,7 +92,7 @@ def check_env(vf, env, env_id: str, allow_judge: bool) -> None:
     if not isinstance(env, vf.SingleTurnEnv) or getattr(env, "max_turns", 1) != 1:
         raise NotImplementedError(
             f"verifiers env {env_id!r} ({type(env).__name__}) is multi-turn; turbo-rl runs "
-            "single-turn envs only (vf.SingleTurnEnv). See docs/design/multi-turn.md")
+            "single-turn envs only (vf.SingleTurnEnv). See docs/roadmap.md")
     if getattr(env, "tool_defs", None):
         raise NotImplementedError(f"verifiers env {env_id!r} has tools; turbo-rl has no tool calls")
     if getattr(env, "message_type", "chat") != "chat":
@@ -169,6 +169,8 @@ _PREPARED: dict[str, tuple] = {}  # per process, by config
 
 
 class VerifiersSource:
+    """`tasks.source: verifiers`."""
+
     def __init__(self, config) -> None:
         if not config.env:
             raise ValueError("tasks.source verifiers needs tasks.verifiers.env")
@@ -191,6 +193,7 @@ class VerifiersSource:
 
     @property
     def env(self):
+        """The loaded environment."""
         return self._prepared()[0]
 
     @property
@@ -206,6 +209,7 @@ class VerifiersSource:
 
     @property
     def eval_size(self) -> int:
+        """Number of evaluation rows."""
         return len(self._eval)
 
     def tasks(self) -> list[str]:

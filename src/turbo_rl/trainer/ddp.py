@@ -127,6 +127,8 @@ def load_model(cfg, device: str):
 
 
 class Trainer:
+    """One trainer rank: the model, the optimizer and the GRPO update."""
+
     def __init__(self, cfg, tokenizer, model=None) -> None:
         from transformers import get_constant_schedule_with_warmup
 
@@ -345,6 +347,7 @@ class Trainer:
         return out
 
     def step(self, rollouts, advantages: list[float], weights=None) -> dict:
+        """`accumulate`, then `finish_step`."""
         self.accumulate(rollouts, advantages, weights)
         return self.finish_step()
 
@@ -365,6 +368,7 @@ class Trainer:
                 "version": self.version, "loss_scale": self.loss_scale}
 
     def load_state_dict(self, state: dict) -> None:
+        """Load a checkpoint's state."""
         with torch.no_grad():
             for n, p in self.model.named_parameters():
                 if p.requires_grad:

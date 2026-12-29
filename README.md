@@ -21,6 +21,7 @@
   <a href="https://emanueleromito.github.io/turbo-rl/">Documentation</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/guides/first-run/">Quickstart</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/guides/">Guides</a> ·
+  <a href="https://emanueleromito.github.io/turbo-rl/reference/">API reference</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/limits/">Known limits</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/roadmap/">Roadmap</a>
 </p>
@@ -72,7 +73,7 @@ This trains a small Qwen3 model on arithmetic problems. To train on your own, wr
 **<https://emanueleromito.github.io/turbo-rl/>**
 
 - [Guides](https://emanueleromito.github.io/turbo-rl/guides/): from the first run to one that uses everything
-- [Config reference](https://emanueleromito.github.io/turbo-rl/reference/config/)
+- [API reference](https://emanueleromito.github.io/turbo-rl/reference/): commands, config, run files and Python
 - [Known limits](https://emanueleromito.github.io/turbo-rl/limits/)
 - [Roadmap](https://emanueleromito.github.io/turbo-rl/roadmap/)
 

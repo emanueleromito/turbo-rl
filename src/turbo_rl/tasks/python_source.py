@@ -42,6 +42,8 @@ def _load(spec: str, args: str):
 
 
 class PythonSource:
+    """Loads your class and passes every call on to it."""
+
     def __init__(self, spec: str, args: dict | None = None) -> None:
         self.spec, self.args = spec, args or {}
         self._source = _load(spec, json.dumps(self.args, sort_keys=True))

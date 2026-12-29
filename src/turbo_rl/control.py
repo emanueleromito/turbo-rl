@@ -51,6 +51,7 @@ KEYS = {
 
 
 def check_token() -> str:
+    """The token from `TURBO_RL_TOKEN`. Raises if it is not set."""
     token = os.environ.get(TOKEN_ENV)
     if not token:
         raise ValueError(f"control.enabled needs a token in {TOKEN_ENV}")
@@ -83,26 +84,31 @@ class Control:
     # -- step loop side ----------------------------------------------------------------------
 
     def take_sets(self) -> dict:
+        """The config changes asked for since the last call."""
         with self._lock:
             out, self._sets = self._sets, {}
         return out
 
     def take_checkpoint(self) -> bool:
+        """Whether a checkpoint was asked for since the last call."""
         with self._lock:
             out, self._checkpoint = self._checkpoint, False
         return out
 
     def applied(self, step: int, changes: dict) -> None:
+        """Record config changes that are now in effect."""
         with self._lock:
             self.overrides.update(changes)
         self.log(step, "set", changes)
 
     def log(self, step: int, command: str, body=None) -> None:
+        """Append a line to `control.jsonl`."""
         with open(self.run_dir / LOG_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps({"time": time.time(), "step": step, "command": command,
                                 "body": body}) + "\n")
 
     def close(self) -> None:
+        """Stop the server and remove `control.json`."""
         self._server.shutdown()
         self._server.server_close()
         (self.run_dir / ADDRESS_FILE).unlink(missing_ok=True)

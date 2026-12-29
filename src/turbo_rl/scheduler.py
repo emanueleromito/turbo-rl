@@ -41,6 +41,7 @@ STRAGGLER_CAP = 0.05
 
 
 def request_seed(run_seed: int, step: int, index: int) -> int:
+    """The sampling seed of one request, from the run seed, the step and its index in the step."""
     digest = hashlib.sha256(f"{run_seed}:{step}:{index}".encode()).digest()
     return int.from_bytes(digest[:8], "big") & (2**63 - 1)
 
@@ -56,6 +57,8 @@ class _Run:
 
 @dataclass
 class StepResult:
+    """What a scheduler returns for one step."""
+
     groups: list[list[Rollout]]  # the groups trained on
     version: int  # trainer version before the update
     train_out: dict
@@ -66,6 +69,7 @@ class StepResult:
     refill_groups: int = 0  # refill: groups launched beyond the step's batch
 
     def stats(self) -> dict:
+        """The counters that go into `steps.jsonl`."""
         stopped = sum(r.finish_reason == "cancelled" for g in self.groups for r in g)
         return {"cancelled_groups": self.cancelled_groups, "stale_groups": self.stale_groups,
                 "tail_filled_groups": self.tail_filled_groups, "stopped_answers": stopped,
@@ -204,6 +208,8 @@ class _Scheduler:
 
 
 class StrictScheduler(_Scheduler):
+    """`mode: strict`. Every answer in a step comes from the current weights."""
+
     def _next_batch(self) -> list[Problem]:
         r = self.cfg.rollout
         need, n = r.prompts_per_step, math.ceil(r.prompts_per_step * r.over_request)
@@ -221,6 +227,7 @@ class StrictScheduler(_Scheduler):
         return next(self.problems)
 
     async def run_step(self, step: int, rec) -> StepResult:
+        """Run one step: generate, score, train, sync."""
         self._begin(step)
         r = self.cfg.rollout
         need, version = r.prompts_per_step, self.trainer.version
@@ -329,6 +336,8 @@ async def _first_error(tasks: list, wanted: list) -> list:
 
 
 class CarryoverScheduler(_Scheduler):
+    """`mode: carryover`. Slow answers keep decoding and join a later step."""
+
     def __init__(self, *args) -> None:
         super().__init__(*args)
         self.buffer = TrajectoryBuffer()
@@ -386,6 +395,7 @@ class CarryoverScheduler(_Scheduler):
         self._requeue(gids)
 
     async def run_step(self, step: int, rec) -> StepResult:
+        """Run one step: wait for enough scored groups, train, sync."""
         self._begin(step)
         need, start, self._stale, self._refill = (self.cfg.rollout.prompts_per_step, rec.clock(),
                                                   0, True)

@@ -9,7 +9,22 @@ not yet measured is under [Known limits](limits.md#not-measured).
 |---|---|
 | Run on two real machines | The code is written and tested on one machine only |
 | QLoRA that passes the agreement check | Runs, but the gap is 0.0765 nats against a limit of 0.02 ([details](guides/lora.md#qlora)) |
-| Multi-turn tasks with tools, agents and sandboxes | [Designed](design/multi-turn.md), not built. Single-turn verifiers envs work today |
+| Multi-turn tasks with tools, agents and sandboxes | Designed, not built ([plan](#multi-turn-tasks)). Single-turn verifiers envs work today |
+
+### Multi-turn tasks
+
+Today a task is one prompt and one answer. In a multi-turn task the model answers, the environment
+replies, and so on until the task is done, with or without tools. The plan, in order:
+
+1. **Turns.** Generate, call the environment, add its messages, and stop when the task is done or a
+   limit on turns or tokens is reached. The engine has to keep a request alive between turns.
+2. **Same tokens.** Each turn continues from the token ids already sampled, not from a newly rendered
+   chat, so the trainer sees exactly what the engine produced.
+3. **Loss on the model's tokens only.** Text from the environment and from tools is context.
+4. **Tools.** Read tool calls from the answer, run them in the environment, and count their time.
+5. **Scoring the whole exchange**, including whether an answer was cut off.
+6. **Group rewards**, for environments that score all answers to a prompt together.
+7. **Few-shot and image prompts**, which a `Problem` cannot hold today.
 
 ## Later
 

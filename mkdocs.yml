@@ -39,6 +39,24 @@ extra_css:
 
 plugins:
   - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: null
+            filters: ["!^_"]
+            heading_level: 3
+            members_order: source
+            separate_signature: true
+            show_bases: false
+            show_if_no_docstring: false
+            merge_init_into_class: true
+            show_root_heading: false
+            show_root_toc_entry: false
+            show_signature_annotations: true
+            show_source: false
+            show_symbol_type_heading: true
 
 markdown_extensions:
   - admonition
@@ -81,11 +99,23 @@ nav:
           - Several GPUs and machines: guides/multi-machine.md
       - Everything together:
           - The full run: guides/full-run.md
-  - Reference:
+  - API reference:
+      - reference/index.md
+      - Command line: reference/cli.md
       - Config: reference/config.md
+      - Run files: reference/files.md
+      - HTTP control: reference/http.md
+      - Python:
+          - Runs: reference/python/run.md
+          - Tasks: reference/python/tasks.md
+          - Rewards: reference/python/rewards.md
+          - Engines: reference/python/engine.md
+          - Trainer and loss: reference/python/trainer.md
+          - Scheduling: reference/python/scheduling.md
+          - Cluster: reference/python/cluster.md
+          - Profiling and logging: reference/python/profiling.md
       - Metrics: reference/metrics.md
       - Architecture: reference/architecture.md
   - Project:
       - Known limits: limits.md
       - Roadmap: roadmap.md
-      - "Design: multi-turn envs": design/multi-turn.md

@@ -10,6 +10,14 @@ EVAL_SEED_START = 1_000_000_000
 
 @dataclass(frozen=True)
 class Problem:
+    """One problem to answer. `build` returns it, `score` gets it back.
+
+    - `task`, `seed`, `language`, `difficulty`: the arguments of `build`. Together they name the
+      problem.
+    - `prompt`: the user message.
+    - `system`: the system message, or None.
+    """
+
     task: str
     seed: int
     language: str
@@ -19,13 +27,24 @@ class Problem:
 
 
 class TaskSource(Protocol):
-    def tasks(self) -> list[str]: ...
+    """What a task class must have. See `examples/arithmetic.py` for a full one."""
 
-    def languages(self, task: str) -> list[str]: ...
+    def tasks(self) -> list[str]:
+        """The names of all tasks."""
+        ...
 
-    def build(self, task: str, seed: int, language: str, difficulty: int) -> Problem: ...
+    def languages(self, task: str) -> list[str]:
+        """The languages a task has. Optional in your own class: `["en"]` if missing."""
+        ...
 
-    def score(self, problem: Problem, answer: str) -> float: ...
+    def build(self, task: str, seed: int, language: str, difficulty: int) -> Problem:
+        """The problem for these arguments. The same arguments must always give the same problem."""
+        ...
+
+    def score(self, problem: Problem, answer: str) -> float:
+        """The score of an answer, usually 0 to 1. `answer` is the text inside the last answer tag
+        when the `answer_tag` guard is on, else the whole reply."""
+        ...
 
 
 def check_train(task: str, seed: int, held_out: list[str]) -> None:
@@ -37,6 +56,7 @@ def check_train(task: str, seed: int, held_out: list[str]) -> None:
 
 
 def eval_seeds(n: int) -> list[int]:
+    """The first `n` evaluation seeds."""
     return [EVAL_SEED_START + k for k in range(n)]
 
 
@@ -96,9 +116,11 @@ class TrainSampler:
         return True
 
     def state_dict(self) -> dict:
+        """The position in the training order, for a checkpoint."""
         return {"position": self._position}
 
     def load_state_dict(self, state: dict) -> None:
+        """Go on from a saved position."""
         self._start = self._position = state["position"]
 
     def __iter__(self):

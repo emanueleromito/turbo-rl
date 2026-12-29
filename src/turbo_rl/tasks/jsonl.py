@@ -16,6 +16,8 @@ from turbo_rl.tasks.base import Problem
 
 
 class JsonlSource:
+    """`tasks.source: jsonl`."""
+
     def __init__(self, path: str | Path) -> None:
         self._rows: dict[tuple, dict] = {}
         for line in Path(path).read_text(encoding="utf-8").splitlines():
@@ -33,6 +35,7 @@ class JsonlSource:
         return sorted({k[2] for k in self._rows if k[0] == task})
 
     def problems(self) -> list[Problem]:
+        """Every problem in the file."""
         return [self.build(*k) for k in sorted(self._rows)]
 
     def build(self, task: str, seed: int, language: str, difficulty: int) -> Problem:

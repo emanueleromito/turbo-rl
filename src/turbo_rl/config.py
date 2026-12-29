@@ -298,6 +298,7 @@ class Config(_Model):
 
 
 def load_config(path: str | Path) -> Config:
+    """Read a YAML config file, fill in the defaults and check it. An unknown key is an error."""
     with open(path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
     return Config.model_validate(data)

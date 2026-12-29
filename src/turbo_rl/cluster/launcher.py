@@ -32,6 +32,7 @@ STOP_TIMEOUT_S = 15.0
 # -- command lines ---------------------------------------------------------------------------
 
 def worker_command(address: str, gpu: int | str) -> list[str]:
+    """The command line that starts one worker."""
     return [sys.executable, "-m", "turbo_rl.cli", "worker", "--controller", address,
             "--gpu", str(gpu)]
 
@@ -52,6 +53,7 @@ def srun_command(address: str, nodes: int, gpus_per_node: int) -> list[str]:
 
 
 def read_hosts(path) -> list[str]:
+    """The hosts in a hosts file. Blank lines and `#` lines are skipped."""
     if not path:
         raise ValueError("cluster.launcher ssh needs cluster.hosts_file")
     lines = [x.strip() for x in Path(path).read_text(encoding="utf-8").splitlines()]
@@ -81,10 +83,13 @@ def controller_host(hosts: list[str]) -> str:
 # -- processes -------------------------------------------------------------------------------
 
 class Processes:
+    """The worker processes started from this machine."""
+
     def __init__(self) -> None:
         self.running: list[tuple[str, subprocess.Popen]] = []
 
     def start(self, label: str, argv: list[str], token: str, stdin_token: bool = False) -> None:
+        """Start a process with the run token in its environment, or on its stdin."""
         env = dict(os.environ) if stdin_token else {**os.environ, "TURBO_RL_TOKEN": token}
         proc = subprocess.Popen(argv, env=env, text=True,
                                 stdin=subprocess.PIPE if stdin_token else subprocess.DEVNULL)
@@ -95,6 +100,7 @@ class Processes:
             proc.stdin.close()
 
     def poll(self) -> str | None:
+        """A message naming a process that has exited, or None."""
         for label, proc in self.running:
             if proc.poll() is not None:
                 return f"{label} exited with code {proc.returncode}"
@@ -114,6 +120,8 @@ class Processes:
 # -- the cluster behind the Engine and Trainer interfaces ------------------------------------
 
 class Cluster:
+    """The connected workers, their processes and their event logs."""
+
     def __init__(self, hub: Hub, procs: Processes, run_dir: Path) -> None:
         self.hub, self.procs, self.run_dir = hub, procs, run_dir
         self.events: list[dict] = []  # merged worker logs, in the controller's clock
@@ -189,6 +197,7 @@ class ClusterEngine:
 
     async def generate(self, problem, n: int, group_id: int, seed: int, greedy: bool = False,
                        max_new_tokens: int | None = None) -> list:
+        """Generate `n` answers to one problem, split over the workers."""
         if group_id in self._groups:
             raise ValueError(f"group {group_id} is already generating")
         parts = []
@@ -213,6 +222,7 @@ class ClusterEngine:
         return [r for rollouts in results for r in rollouts]
 
     def cancel(self, group_id: int) -> None:
+        """Stop a group on every worker that generates it."""
         for p in self._groups.get(group_id, []):
             if not p.future.done():
                 self.hub.notify(p.rank, "cancel", group_id)
@@ -235,14 +245,17 @@ class ClusterEngine:
         return sum(p.status.get(key, 0) for p in self.hub.peers)
 
     def busy_slots(self) -> int:
+        """Decode slots in use, over all workers."""
         return self._status_sum("busy")
 
     @property
     def reward_timeouts(self) -> int:
+        """Answers whose scoring timed out, over all workers."""
         return self._status_sum("timeouts")
 
     @property
     def reward_errors(self) -> int:
+        """Answers whose scoring raised an error, over all workers."""
         return self._status_sum("errors")
 
     def load_weights(self, version: int, weights=None) -> None:
@@ -250,6 +263,7 @@ class ClusterEngine:
         self.hub.call_all("load_weights", [version] * self.world)
 
     def unload_version(self, version: int) -> None:
+        """Unload a weight version on every worker."""
         self.hub.call_all("unload_version", [version] * self.world)
 
     def merge_events(self, recorder) -> None:
@@ -261,6 +275,7 @@ class ClusterEngine:
                 recorder.interval(e["gpu"], e["kind"], e["start"], e["end"])
 
     def close(self) -> None:
+        """Stop the workers."""
         self.cluster.close()
 
 
@@ -291,6 +306,7 @@ class ClusterTrainer:
         return assign_ranks([getattr(r, "rank", None) for r in rollouts], self.world)
 
     def accumulate(self, rollouts, advantages, weights=None) -> None:
+        """Add the gradients of these rollouts, each on the rank it is assigned to."""
         bodies = [([], [], []) for _ in range(self.world)]
         ws = [None] * len(rollouts) if weights is None else weights
         for r, a, w, k in zip(rollouts, advantages, ws, self._assign(rollouts)):
@@ -302,11 +318,13 @@ class ClusterTrainer:
         self.hub.call_all("accumulate", bodies)
 
     def finish_step(self) -> dict:
+        """One optimizer step on every rank. Returns the step's training record."""
         out = self.hub.call_all("finish_step")
         self.version = out[0][1]
         return out[0][0]
 
     def step(self, rollouts, advantages, weights=None) -> dict:
+        """`accumulate`, then `finish_step`."""
         self.accumulate(rollouts, advantages, weights)
         return self.finish_step()
 
@@ -320,21 +338,27 @@ class ClusterTrainer:
         return [next(streams[k]) for k in ranks]
 
     def weights(self) -> dict:
+        """Empty: each worker copies the weights from its own trainer rank."""
         return {}  # weights stay on the workers; see ClusterEngine.load_weights
 
     def state_dict(self) -> dict:
+        """The trainer state, for a checkpoint."""
         return self.hub.call(0, "state_dict").result()  # every rank holds the same state
 
     def load_state_dict(self, state: dict) -> None:
+        """Load a checkpoint's trainer state on every rank."""
         self.version = self.hub.call_all("load_state_dict", [state] * self.world)[0]
 
     def set_learning_rate(self, lr: float) -> None:
+        """Change the learning rate on every rank."""
         self.hub.call_all("set_learning_rate", [lr] * self.world)
 
     def save_pretrained(self, path) -> None:
+        """Write the final model from rank 0, with a LoRA adapter merged in."""
         self.hub.call(0, "save_pretrained", str(Path(path).resolve())).result()
 
     def close(self) -> None:
+        """Stop the workers."""
         self.cluster.close()
 
 

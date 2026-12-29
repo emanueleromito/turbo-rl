@@ -62,6 +62,7 @@ def pack(obj) -> list[bytes]:
 
 
 def unpack(frames: list[bytes]):
+    """The inverse of `pack`."""
     def ext(code, data):
         value = decode(data)
         if code == _TUPLE:
@@ -87,10 +88,12 @@ def unpack(frames: list[bytes]):
 
 
 def package_version() -> str:
+    """The installed turbo-rl version, compared between controller and workers."""
     return metadata.version("turbo-rl")
 
 
 def split_address(address: str) -> tuple[str, int]:
+    """`host:port` as (host, port)."""
     host, _, port = address.rpartition(":")
     if not host or not port.isdigit():
         raise ValueError(f"expected <host:port>, got {address!r}")
@@ -175,6 +178,8 @@ class _SocketThread:
 
 @dataclass
 class Peer:
+    """One connected worker, as the controller sees it."""
+
     identity: bytes
     info: dict  # host, ip, gpu, pid, free_port
     rank: int = -1
@@ -184,6 +189,7 @@ class Peer:
 
     @property
     def name(self) -> str:
+        """The worker's name in error messages."""
         where = f"{self.info['host']} gpu {self.info['gpu']}"
         return f"worker {self.rank} ({where})" if self.rank >= 0 else f"worker on {where}"
 
@@ -224,6 +230,7 @@ class Hub(_SocketThread):
         return (WorkerLost if self.lost else RuntimeError)(self.error)
 
     def check(self) -> None:
+        """Raise if a worker was lost or failed."""
         if self.error:
             raise self._exception()
 
@@ -235,6 +242,7 @@ class Hub(_SocketThread):
             return self.lost
 
     def call(self, rank: int, op: str, body=None) -> Future:
+        """Call an operation on one worker. Returns a future with its reply."""
         peer, future = self.peers[rank], Future()
         future.set_running_or_notify_cancel()  # a cancelled waiter must not cancel it
         with self._lock:
@@ -254,6 +262,7 @@ class Hub(_SocketThread):
         return [f.result() for f in futures]
 
     def notify(self, rank: int, op: str, body=None) -> None:
+        """Send an operation to one worker without waiting for a reply."""
         self._send(self.peers[rank], op, 0, body)
 
     def _send(self, peer: Peer, op: str, call_id: int, body) -> None:
@@ -281,6 +290,7 @@ class Hub(_SocketThread):
                 p.rank = k
 
     def close(self) -> None:
+        """Tell the workers to stop and close the socket."""
         self._closing = True
         for p in list(self._by_id.values()):
             self._send(p, "stop", 0, None)
@@ -386,9 +396,11 @@ class Link(_SocketThread):
         self._thread.start()
 
     def send(self, op: str, call_id: int, body) -> None:
+        """Send a message to the controller."""
         self._post(pack([op, call_id, body]))
 
     def close(self) -> None:
+        """Close the connection."""
         self._close_socket()
 
     def _receive(self, frames: list[bytes]) -> None:

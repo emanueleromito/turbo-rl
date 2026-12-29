@@ -14,6 +14,7 @@ ID_FILE = "wandb_id.txt"
 
 
 def check_available() -> None:
+    """Raise if W&B is not installed."""
     if importlib.util.find_spec("wandb") is None:
         raise ModuleNotFoundError("logging.wandb needs the wandb package: "
                                   "pip install 'turbo-rl[wandb]'")
@@ -34,6 +35,8 @@ def scalars(record: dict, prefix: str = "") -> dict[str, float]:
 
 
 class WandbLogger:
+    """Mirrors the records to a Weights & Biases run."""
+
     def __init__(self, cfg, run_dir: Path) -> None:
         import wandb
 

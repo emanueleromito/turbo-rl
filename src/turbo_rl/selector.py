@@ -24,11 +24,15 @@ FLOOR = 0.1
 
 
 def make_selector(cfg):
+    """The selector named by `tasks.selector`, or None."""
     kind = cfg.tasks.selector
     return {"adaptive": Selector, "curriculum": Curriculum}[kind](cfg) if kind != "off" else None
 
 
 class Selector:
+    """`tasks.selector: adaptive`. Picks a bucket less often the more its groups all score the
+    same."""
+
     def __init__(self, cfg) -> None:
         self.cfg = cfg
         self.share: dict[tuple, float] = {}  # bucket -> average; 0 before the first group
@@ -43,6 +47,7 @@ class Selector:
         """Called after the groups of each step are counted."""
 
     def weight(self, bucket: tuple) -> float:
+        """The probability of keeping a problem of this bucket."""
         return max(FLOOR, 1 - self.share.get(bucket, 0.0))
 
     def weights(self) -> dict[tuple, float]:
@@ -50,13 +55,18 @@ class Selector:
         return {b: self.weight(b) for b in self.share}
 
     def state_dict(self) -> dict:
+        """The state, for a checkpoint."""
         return {"share": [[*b, s] for b, s in self.share.items()]}
 
     def load_state_dict(self, state: dict) -> None:
+        """Load a checkpoint's state."""
         self.share = {tuple(b): s for *b, s in state["share"]}
 
 
 class Curriculum(Selector):
+    """`tasks.selector: curriculum`. Pauses buckets that are solved or never solved, and can
+    raise the difficulty."""
+
     def __init__(self, cfg) -> None:
         super().__init__(cfg)
         self.c = cfg.tasks.curriculum
@@ -77,6 +87,7 @@ class Curriculum(Selector):
                              "(0 is the default config, not a level)")
 
     def difficulty(self, task: str) -> int:
+        """The task's current difficulty."""
         return self.level.get(task, self.base.get(task, 0))
 
     def _buckets(self) -> list[tuple]:
@@ -126,6 +137,7 @@ class Curriculum(Selector):
                 self.window.pop(b, None)
 
     def weight(self, bucket: tuple) -> float:
+        """The probability of keeping a problem: 0 while the bucket is paused."""
         if bucket in self.gated:
             return 0.0
         return super().weight(bucket) if self.c.adaptive_weights else 1.0

@@ -75,6 +75,7 @@ class Checkpointer:
         self._pending: Future | None = None
 
     def save(self, step: int, state: dict) -> None:
+        """Write a checkpoint of this step, in the background if so configured."""
         self.wait()
         if self._pool is None:
             save_checkpoint(self.run_dir, step, state, self.keep)
@@ -89,6 +90,7 @@ class Checkpointer:
             pending.result()
 
     def close(self) -> None:
+        """Wait for a write in progress and stop the background thread."""
         try:
             self.wait()
         finally:

@@ -16,7 +16,7 @@ from turbo_rl.tasks.base import Problem
 
 
 def score_text(source, problem: Problem, text: str, tag_only: bool) -> float:
-    """Checker score of a reply; with `tag_only`, of the <answer> tag text (0 without a tag)."""
+    """Checker score of a reply; with `tag_only`, of the `<answer>` tag text (0 without a tag)."""
     answer = answer_text(text) if tag_only else text.strip()
     return 0.0 if answer is None else float(source.score(problem, answer))
 
@@ -40,6 +40,8 @@ def _work(args) -> tuple[float, bool]:
 
 
 class RewardPool:
+    """Processes that score answers, each with its own copy of the task source."""
+
     def __init__(self, source, timeout_s: float, tag_only: bool = True,
                  workers: int | None = None) -> None:
         self.source, self.timeout_s, self.tag_only = source, timeout_s, tag_only
@@ -82,6 +84,7 @@ class RewardPool:
         return out
 
     def close(self) -> None:
+        """Stop the processes."""
         self._pool.terminate()
         self._pool.join()
 

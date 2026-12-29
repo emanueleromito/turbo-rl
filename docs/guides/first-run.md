@@ -37,11 +37,13 @@ Everything else is in `runs/strict/`:
 | `steps.jsonl` | One record per step: reward, step time, GPU time split, counters |
 | `eval.jsonl` | Accuracy per task and language at each evaluation |
 | `gpu.jsonl` | GPU samples from NVML (none on the CPU) |
-| `events.jsonl` | When each GPU started and stopped generating, training and syncing |
+| `events.jsonl` | When each GPU started and stopped generating, training and syncing (several GPUs only) |
 | `summary.json` | Run totals, seeds, versions, agreement check, restarts |
 | `checkpoints/` | Training state, to resume from |
 | `control.jsonl` | Commands sent with `turbo-rl ctl` |
 | `final/` | The trained model and tokenizer, if `run.save_final` is true |
+
+Every field is listed under [Run files](../reference/files.md).
 
 ## Make it yours
 

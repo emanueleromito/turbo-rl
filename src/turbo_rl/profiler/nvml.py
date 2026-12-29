@@ -41,6 +41,8 @@ def pynvml_sampler() -> Callable[[], list[Sample]]:
 
 
 class NvmlSampler:
+    """Samples every GPU in a background thread and writes `gpu.jsonl`."""
+
     def __init__(
         self,
         path: str | Path,
@@ -75,6 +77,7 @@ class NvmlSampler:
         self._thread.start()
 
     def stop(self) -> list[dict]:
+        """Stop sampling and return every sample."""
         self._stop.set()
         if self._thread:
             self._thread.join()

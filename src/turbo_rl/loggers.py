@@ -19,6 +19,8 @@ MLFLOW_ID_FILE = "mlflow_id.txt"
 
 
 class Logger(Protocol):
+    """What a logging backend must have."""
+
     def step(self, record: dict) -> None: ...
 
     def eval(self, step: int, means: dict[str, float]) -> None: ...
@@ -45,6 +47,8 @@ def check_available(cfg) -> None:
 
 
 class TensorBoardLogger:
+    """Writes event files under `tensorboard/` in the run directory."""
+
     def __init__(self, cfg, run_dir: Path) -> None:
         from torch.utils.tensorboard import SummaryWriter
 
