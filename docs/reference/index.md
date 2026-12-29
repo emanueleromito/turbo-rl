@@ -9,7 +9,6 @@ Everything you can call, set or read. To learn turbo-rl, start with the [guides]
 | [Run files](files.md) | Every file a run writes, field by field |
 | [HTTP control](http.md) | The requests a running training accepts |
 | [Metrics](metrics.md) | What each figure means and how it is measured |
-| [Architecture](architecture.md) | How the parts and processes fit together |
 
 **Python**
 

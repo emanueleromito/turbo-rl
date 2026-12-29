@@ -57,6 +57,7 @@ is left is rounding in the two forward passes, which code cannot remove.
 
 ## Scale and hardware
 
+- Mixture-of-experts models, and separate GPUs for generation and training, are not supported.
 - The model must fit on one GPU next to its trainer rank. Tensor-parallel inference and sharded
   training are not built. If memory is tight, lower `rollout.engine_memory_fraction` first, then
   use LoRA or QLoRA.

@@ -55,6 +55,8 @@ turbo-rl worker --controller <host>:<port> --gpu <i>
   needs you to set it.
 - The PyTorch master is the first worker: on the controller's host, or at the first remote host's
   address.
-- How the processes talk to each other is under [Architecture](../reference/architecture.md).
+- One process, the controller, holds no model. It sends prompts to the workers and gets back tokens,
+  log-probs and rewards, over TCP. Weights never cross the network: each engine copies them from the
+  trainer on its own GPU.
 
 Next: [everything together](full-run.md).

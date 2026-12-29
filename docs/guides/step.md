@@ -63,7 +63,8 @@ One strict step (`StrictScheduler.run_step`):
    tail batching).
 5. **Update.** Without tail fill, one `trainer.step` on all groups. With it, the last gradients and
    the optimizer step.
-6. **Sync.** The new weights go into the engines ([how](../reference/architecture.md#weight-sync)).
+6. **Sync.** The new weights go into the engines on the same GPU: copied in
+   place with full fine-tuning, loaded as a new adapter with LoRA.
 
 `rollout.prompts_per_step` counts prompts over all GPUs. The same config trains on the same amount
 of data on any number of them.

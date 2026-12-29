@@ -1,6 +1,6 @@
 # Cluster
 
-Workers on several GPUs and machines, and checkpoints. See [Architecture](../architecture.md).
+Workers on several GPUs and machines, and checkpoints. See [Several GPUs and machines](../../guides/multi-machine.md).
 
 ## cluster.launcher
 
