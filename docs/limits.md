@@ -6,6 +6,7 @@ What turbo-rl does not do, does badly, or has not shown. Planned work is in the 
 
 These parts are built and tested on the CPU, but not yet measured on a GPU:
 
+- The full run (`configs/full.yaml`), with all its features on at once.
 - The mismatch correction (`loss.mismatch: correct`) on a real vLLM run.
 - Any loss variant, refill, the adaptive selector or the curriculum on held-out accuracy.
 - Whether speculative decoding (`rollout.speculative_ngram_tokens`) helps.

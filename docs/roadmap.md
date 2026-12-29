@@ -52,14 +52,14 @@ not yet measured is under [Known limits](limits.md#not-measured).
 
 | Feature | Where |
 |---|---|
-| Importance-sampling correction for the engine/trainer mismatch (TIS, MIS, IcePop) | [Loss and agreement](how-it-works/loss.md) |
+| Importance-sampling correction for the engine/trainer mismatch (TIS, MIS, IcePop) | [How the model learns](guides/loss.md) |
 | Dr.GRPO, DAPO Clip-Higher and overlong shaping, CISPO, SAPO, length penalty | [Loss variants](guides/loss-variants.md) |
-| Mismatch KL per staleness bin, `loss.max_staleness` | [Loss and agreement](how-it-works/loss.md) |
-| Refill (DAPO dynamic sampling) and a pass-rate curriculum | [Refill and curriculum](guides/refill-curriculum.md) |
-| Exact resume in strict mode, background checkpoints, worker restarts | [Resume and restarts](guides/resume.md) |
-| Live control API | [Control a running run](guides/control.md) |
-| W&B, TensorBoard and MLflow logging | [Logging backends](guides/logging.md) |
-| Evaluation pinned to one weight version | [Tasks, rewards and evaluation](how-it-works/tasks.md#evaluation) |
+| Mismatch KL per staleness bin, `loss.max_staleness` | [How the model learns](guides/loss.md) |
+| Refill (DAPO dynamic sampling) and a pass-rate curriculum | [Choosing the problems](guides/prompts.md) |
+| Exact resume in strict mode, background checkpoints, worker restarts | [Checkpoints and restarts](guides/resume.md) |
+| Live control API | [Change a run while it trains](guides/control.md) |
+| W&B, TensorBoard and MLflow logging | [Follow a run](guides/logging.md) |
+| Evaluation pinned to one weight version | [Scoring and evaluation](guides/scoring.md#in-detail) |
 | QLoRA (does not pass the agreement check yet) | [LoRA and QLoRA](guides/lora.md#qlora) |
 | Single-turn verifiers envs | [Train on a verifiers env](guides/verifiers.md) |
 | Carry-over that serves one version at a time (`train.carryover_drain`) | [Carry-over mode](guides/carry-over.md) |

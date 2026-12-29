@@ -1,7 +1,20 @@
 # Your own tasks
 
-turbo-rl needs two things from you: prompts, and a way to score an answer. There are three ways to
-give them.
+So far the run used the example's arithmetic problems. To train on something you care about, turbo-rl
+needs two things from you: prompts, and a way to score an answer. There are three ways to give them.
+
+To follow along, copy the example and point `my_run.yaml` at the copy:
+
+```bash
+cp examples/arithmetic.py my_tasks.py
+```
+
+```yaml
+tasks:
+  source: "my_tasks.py:Arithmetic"
+```
+
+Then change `build` and `score` bit by bit.
 
 ## A Python class
 
@@ -39,8 +52,6 @@ class MyTasks:
 - Optional: `languages(task)` returns the languages a task has (`["en"]` if missing), and `warm()`
   loads anything slow once per scoring process.
 
-`examples/arithmetic.py` is a complete example to copy.
-
 ## A JSONL file
 
 Use this when you have fixed questions with one right answer each.
@@ -56,7 +67,8 @@ tasks: {source: jsonl, path: my_tasks.jsonl, items_per_task: 1000, problem_seed:
 An answer scores 1 if it equals `answer`, ignoring spaces at both ends, and 0 otherwise. `system`
 and `difficulty` are optional.
 
-The file must hold every row the run asks for:
+The same task, seed, language and difficulty twice is an error. The file must hold every row the
+run asks for:
 
 - **Training rows.** Pass `e` over the data uses seeds `problem_seed + e * items_per_task` to
   `problem_seed + (e + 1) * items_per_task - 1`, so a second pass needs new seeds. A missing row
@@ -68,3 +80,5 @@ The file must hold every row the run asks for:
 ## A verifiers env
 
 [Train on a verifiers env](verifiers.md) covers environments from the `verifiers` library.
+
+Next: [scoring and evaluation](scoring.md).

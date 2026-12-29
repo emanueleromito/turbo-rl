@@ -1,13 +1,45 @@
-# Logging backends
+# Follow a run
+
+A run of hours needs a way to look in. The simplest one needs no setup: a line is added to
+`steps.jsonl` after every step, and to `eval.jsonl` after every evaluation.
+
+```bash
+tail -f runs/my_run/steps.jsonl
+```
+
+For curves, send the same numbers to TensorBoard, Weights & Biases or MLflow. Each is an extra to
+install, for example `uv pip install -e ".[tensorboard]"`. Set this in `my_run.yaml`:
+
+```yaml
+logging:
+  tensorboard: true
+```
+
+```bash
+tensorboard --logdir runs/my_run/tensorboard
+```
+
+The others work the same way:
 
 ```yaml
 logging:
   wandb: true                 # needs .[wandb]
   wandb_project: turbo-rl
-  tensorboard: true           # needs .[tensorboard]; files under <run_dir>/tensorboard
   mlflow: true                # needs .[mlflow]
-  gpu_peak_tflops: 312        # optional: your GPU's peak, to log MFU
 ```
 
-The value 312 above is only an example; use your GPU's datasheet number for its dtype. A resumed
-run continues the same W&B and MLflow runs.
+A resumed run continues the same W&B and MLflow runs. Their ids are kept in `wandb_id.txt` and
+`mlflow_id.txt` in the run directory.
+
+What to look at first:
+
+- `reward_mean` should rise. If it stays flat, look at `zero_variance_share`: near 1 means the
+  problems are [too easy or too hard](prompts.md).
+- `truncated_share` is the share of answers cut off at the token limit. If it grows, raise
+  `rollout.max_new_tokens`.
+- `agreement_gap` should stay small.
+
+To also get MFU, the share of the GPU's peak speed you are using, set `logging.gpu_peak_tflops` to
+the figure on your GPU's datasheet for the dtype you train in.
+
+Next: [checkpoints and restarts](resume.md).

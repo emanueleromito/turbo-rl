@@ -1,7 +1,39 @@
-# Loss and agreement
+# How the model learns
+
+You have prompts and scores. This page follows one group of answers from its scores to a change in
+the weights.
+
+## From scores to advantages
+
+Say a prompt got 8 answers, 2 of them right. The right ones scored 1.1, the others 0.1, and the
+group's average is 0.35. What counts is the distance from that average, the **advantage**: positive
+for the 2 right answers, negative for the other 6. The update makes the first kind more likely and
+the second kind less likely.
+
+Now say all 8 were right, or all 8 wrong. Every answer sits exactly on the average, so every
+advantage is zero and the group teaches nothing. turbo-rl sees this before training and skips those
+groups, which saves the GPU time and leaves the update unchanged.
+
+In `steps.jsonl`, `zero_variance_share` is the share of such groups. If it stays high, your tasks
+are too easy or too hard for the model. [Choosing the problems](prompts.md) deals with that.
+
+## Settings to know
+
+| Setting | What it does |
+|---|---|
+| `train.learning_rate` | How far each update moves the weights |
+| `train.warmup_steps` | Raise the learning rate slowly over the first steps |
+| `train.max_grad_norm` | Cap on the size of one update |
+| `train.micro_batch` | Answers per forward pass. Lower it if training runs out of memory |
+| `rollout.group_size` | More answers per prompt give a better average, and cost more time |
+
+The defaults give plain GRPO, and that is the right place to start. When you have a reason to
+change the loss, see [Loss variants](loss-variants.md).
+
+## In detail
 
 For each answer the buffer has the token ids, the engine's log-prob of each sampled token, the
-weight version and the reward. The trainer (`trainer/`, `loss.py`):
+weight version and the reward. The trainer (`trainer/`):
 
 1. **Shaping.** `loss.length_penalty` subtracts `lambda * tokens` from the reward, at most 1, only
    in groups where some reward is above 0 (prime-rl). `loss.overlong_buffer` and
@@ -51,22 +83,4 @@ The `loss:` defaults give the plain loss bit for bit (`tests/test_loss.py`).
 | `mismatch: correct`, `correction` | TRL, OpenRLHF (TIS, MIS), IcePop |
 | Decoupled loss for lagged answers | AReaL |
 
-## Agreement between engine and trainer
-
-Before the first update, the controller generates `ceil(check.agreement_samples / group_size)`
-groups and compares the engine's and the trainer's log-probs on the sampled tokens. The gap is the
-mean absolute difference, in nats. If it is above `check.agreement_max_gap` (0.02), the run stops
-when `loss.mismatch: stop` (the default) or when the gap is NaN. With `correct` or `warn` it logs a
-warning and goes on. The gap of every step is also logged (`agreement_gap` in `steps.jsonl`), with
-a warning above the max; it never stops the run.
-
-The mismatch KL `k3 = r - 1 - log r` (r the trainer/engine ratio) is logged per staleness bin:
-`mismatch_kl/0`, `/1`, `/2-3`, `/4-7`, `/8+` (lag in versions).
-
-With QLoRA (`model.quantize: nf4`) the trainer loads the base in 4 bits (NF4, double quantization,
-compute in `model.dtype`) and trains the adapter only. The engine serves the same 4-bit base by
-default, so the gap compares like with like. `model.engine_quantized: false` serves the bf16 base;
-the gap then also holds the quantization error.
-
-Sampling uses `rollout.temperature` (1.0 by default) with `top_p=1.0` and `top_k=0`. Each request
-has its own seed, the SHA-256 of `run_seed:step:index`.
+Next: [check that engine and trainer agree](agreement.md).

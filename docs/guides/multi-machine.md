@@ -1,9 +1,16 @@
-# Several machines
+# Several GPUs and machines
 
-On one machine there is nothing to set: with more than one visible GPU, the run starts one worker
-per GPU. `rollout.prompts_per_step` is the global batch.
+On one machine there is nothing to set. The run starts one worker per visible GPU, and
+`rollout.prompts_per_step` is split over them.
 
-**SSH.**
+For more than one machine, choose how the workers are started. If you have only one, skip to
+[the full run](full-run.md).
+
+!!! note
+    Runs over several machines have only been tested on one machine so far (see
+    [Known limits](../limits.md)).
+
+## SSH
 
 ```yaml
 cluster:
@@ -13,13 +20,17 @@ cluster:
 ```
 
 Each host needs passwordless SSH, the repository at the same path with the same Python, and a
-route back to this machine on `controller_port`. Workers start in the same directory as the
-controller. This machine trains only if it is in the hosts file.
+route back to this machine on `controller_port`. The model must be at the same path too if it is a
+local one. This machine trains only if it is in the hosts file.
 
-**Slurm.** Set `cluster.launcher: slurm` and run `turbo-rl train` inside the allocation, from a
-batch script. It reads the node list and starts one worker per GPU with `srun`.
+## Slurm
 
-**External** (Kubernetes, a cloud service, anything that starts the machines itself):
+Set `cluster.launcher: slurm` and run `turbo-rl train` inside the allocation, from a batch script.
+It reads the node list and starts one worker per GPU with `srun`.
+
+## Anything else
+
+For Kubernetes, a cloud service, or any tool that starts the machines itself:
 
 ```yaml
 cluster:
@@ -34,5 +45,16 @@ on every machine, once per GPU:
 turbo-rl worker --controller <host>:<port> --gpu <i>
 ```
 
-Runs over several machines have only been tested on one machine so far (see
-[Known limits](../limits.md)).
+## In detail
+
+- With full fine-tuning, the network between machines limits how fast gradients are exchanged. LoRA
+  sends far less.
+- `ssh` counts the GPUs with `nvidia-smi` on each host. `slurm` reads the nodes with
+  `scontrol show hostnames $SLURM_JOB_NODELIST`.
+- `local`, `ssh` and `slurm` make a random token per run and pass it to the workers. Only `external`
+  needs you to set it.
+- The PyTorch master is the first worker: on the controller's host, or at the first remote host's
+  address.
+- How the processes talk to each other is under [Architecture](../reference/architecture.md).
+
+Next: [everything together](full-run.md).

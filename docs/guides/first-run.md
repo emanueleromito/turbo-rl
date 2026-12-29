@@ -1,35 +1,79 @@
 # First run
 
-## On your GPUs
+## Launch it
 
 ```bash
 turbo-rl train configs/strict.yaml
 ```
 
-This trains Qwen3-0.6B on small arithmetic problems (`examples/arithmetic.py`) and downloads the
-model from the Hugging Face Hub the first time. It uses every GPU it can see, on a workstation or
+This trains Qwen3-0.6B on small arithmetic problems (`examples/arithmetic.py`). The first time, it
+downloads the model from the Hugging Face Hub. It uses every GPU it can see, on a workstation or
 a cloud machine. To use only some of them:
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1 turbo-rl train configs/strict.yaml
 ```
 
-Then copy the config and change it:
+No GPU at hand? See [Without a GPU](#without-a-gpu).
+
+## Look at the result
+
+```bash
+turbo-rl report runs/strict
+```
+
+This prints one row per run, with columns separated by tabs. Three are worth a look now:
+
+- `reward_mean_last20`: the mean reward of the last 20 steps. The highest score here is 1.1: 1 for
+  a right answer and 0.1 for the right format.
+- `generate`, `train`, `sync`, `idle`: how the GPU time was split, in percent.
+- `eval:...`: accuracy on problems the run never trained on.
+
+Everything else is in `runs/strict/`:
+
+| File | What it holds |
+|---|---|
+| `config.yaml` | The full config, defaults filled in |
+| `steps.jsonl` | One record per step: reward, step time, GPU time split, counters |
+| `eval.jsonl` | Accuracy per task and language at each evaluation |
+| `gpu.jsonl` | GPU samples from NVML (none on the CPU) |
+| `events.jsonl` | When each GPU started and stopped generating, training and syncing |
+| `summary.json` | Run totals, seeds, versions, agreement check, restarts |
+| `checkpoints/` | Training state, to resume from |
+| `control.jsonl` | Commands sent with `turbo-rl ctl` |
+| `final/` | The trained model and tokenizer, if `run.save_final` is true |
+
+## Make it yours
+
+Copy the config. The rest of the guides build on this copy:
+
+```bash
+cp configs/strict.yaml my_run.yaml
+```
+
+```yaml
+run:
+  name: my_run                  # results go to runs/my_run/
+```
+
+The settings you are most likely to change first:
 
 - `model.name`: any causal language model that vLLM and transformers both support, and that fits on
-  one GPU next to its trainer.
-- `tasks`: [your own tasks](tasks.md).
+  one GPU next to its trainer. Change or remove `model.revision` with it: that is the commit of the
+  example model.
+- `run.steps`, `rollout.prompts_per_step`, `rollout.group_size`: how long and how wide to train.
 - `rollout.engine_memory_fraction`: the share of GPU memory vLLM takes. Lower it if training runs
   out of memory.
-- `run.steps`, `rollout.prompts_per_step`, `rollout.group_size`: how long and how wide to train.
 
-If your cloud machine can be stopped at any time, put `run.output_dir` on a disk that survives and
-[resume](resume.md) from the last checkpoint. For more than one machine, see
-[Several machines](multi-machine.md).
+!!! note "One section per name"
+    When a guide says to set `rollout.refill`, put `refill` inside the `rollout:` section you
+    already have. If the file has two `rollout:` sections, YAML keeps only the last one and says
+    nothing.
 
 ## Without a GPU
 
-This checks that everything works, on any system. Save it as `configs/cpu.yaml`:
+This checks that everything works, on any system. It is slow and the model will not learn much.
+Save it as `configs/cpu.yaml`:
 
 ```yaml
 run: {name: cpu, steps: 4, save_final: false}
@@ -47,38 +91,4 @@ check: {agreement_samples: 8}
 turbo-rl train configs/cpu.yaml
 ```
 
-## What a run writes
-
-A run writes into `runs/<run.name>/`:
-
-| File | What it holds |
-|---|---|
-| `config.yaml` | The full config, defaults filled in |
-| `steps.jsonl` | One record per step: reward, step time, GPU time split, slot fill, staleness, counters |
-| `eval.jsonl` | Accuracy per task and language at each evaluation |
-| `gpu.jsonl` | NVML samples (none on the CPU) |
-| `events.jsonl` | When each GPU started and stopped generating, training and syncing |
-| `summary.json` | Run totals, seeds, versions, agreement check, restarts |
-| `checkpoints/` | Training state every `cluster.checkpoint_every_steps` steps |
-| `control.jsonl` | Commands from `turbo-rl ctl` |
-| `final/` | Trained model and tokenizer, if `run.save_final` is true |
-
-Before the first update the run compares engine and trainer log-probs (see [Engine/trainer agreement](agreement.md)).
-
-## Read the numbers
-
-```bash
-turbo-rl report runs/run_a runs/run_b
-turbo-rl report runs/run_a --target 0.6
-```
-
-One tab-separated row per run: step time, GPU-hours, GPU time split, slot fill, tokens per
-second, mean reward of the last 20 steps, last evaluation. `--target` adds the seconds until the
-20-step mean training reward first reached that value.
-
-```bash
-turbo-rl eval runs/run_a
-```
-
-This evaluates `final/` again and appends rows marked `rerun: true` to `eval.jsonl`. It needs a
-run with `run.save_final: true`.
+Next: [what happens inside a step](step.md).

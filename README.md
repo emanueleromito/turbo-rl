@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://emanueleromito.github.io/turbo-rl/">Documentation</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/guides/first-run/">Quickstart</a> ·
-  <a href="https://emanueleromito.github.io/turbo-rl/how-it-works/">How it works</a> ·
+  <a href="https://emanueleromito.github.io/turbo-rl/guides/">Guides</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/limits/">Known limits</a> ·
   <a href="https://emanueleromito.github.io/turbo-rl/roadmap/">Roadmap</a>
 </p>
@@ -48,7 +48,7 @@ It also measures itself. A profiler is always on and splits every GPU-second int
 
 That is strict mode, the default, where the model only trains on answers from its current weights. In carry-over mode the slow answers keep going and join a later step, with a correction in the loss because they come from slightly older weights.
 
-Before the first update, turbo-rl also checks that vLLM and the trainer give the same probabilities for the same tokens, and stops if they don't. [How it works](https://emanueleromito.github.io/turbo-rl/how-it-works/) in the docs goes through each part.
+Before the first update, turbo-rl also checks that vLLM and the trainer give the same probabilities for the same tokens, and stops if they don't. The [guides](https://emanueleromito.github.io/turbo-rl/guides/) go through each part.
 
 ## Quickstart
 
@@ -71,8 +71,7 @@ This trains a small Qwen3 model on arithmetic problems. To train on your own, wr
 
 **<https://emanueleromito.github.io/turbo-rl/>**
 
-- [Guides](https://emanueleromito.github.io/turbo-rl/guides/installation/)
-- [How it works](https://emanueleromito.github.io/turbo-rl/how-it-works/)
+- [Guides](https://emanueleromito.github.io/turbo-rl/guides/): from the first run to one that uses everything
 - [Config reference](https://emanueleromito.github.io/turbo-rl/reference/config/)
 - [Known limits](https://emanueleromito.github.io/turbo-rl/limits/)
 - [Roadmap](https://emanueleromito.github.io/turbo-rl/roadmap/)

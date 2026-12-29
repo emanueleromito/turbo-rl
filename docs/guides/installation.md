@@ -20,3 +20,5 @@ Extras, for example `uv pip install -e ".[wandb]"`:
 |---|---|
 | `wandb`, `tensorboard`, `mlflow` | [Logging](logging.md) |
 | `qlora` | [QLoRA](lora.md#qlora) |
+
+Next: [your first run](first-run.md).
