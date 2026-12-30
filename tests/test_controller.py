@@ -209,6 +209,12 @@ def test_save_final_off(tmp_path, model_dir):
     run = tmp_path / "runs" / "nosave"
     assert (run / "summary.json").exists() and not (run / "final").exists()
 
+    evals = (run / "eval.jsonl").read_text(encoding="utf-8")
+    res = runner.invoke(app, ["eval", str(run)])
+    assert res.exit_code == 1 and "save_final" in res.output, res.output
+    assert str(run / "final") in res.output
+    assert (run / "eval.jsonl").read_text(encoding="utf-8") == evals
+
 
 def test_strict_mechanisms_end_to_end(tmp_path, model_dir):
     path = _edit(_config(tmp_path, model_dir), "strict", run={"steps": 4},

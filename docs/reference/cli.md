@@ -43,6 +43,7 @@ turbo-rl eval RUN_DIR
 
 Evaluate `final/` again with the run's own config. Prints the accuracy per split and appends rows
 marked `rerun: true` to `eval.jsonl`. The run must have been made with `run.save_final: true`.
+If there is no `final/`, it says so and exits with code 1.
 For a QLoRA run it loads the base model and puts `final/adapter/` on it.
 
 ## turbo-rl ctl

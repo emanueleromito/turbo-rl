@@ -38,6 +38,11 @@ def eval_(run_dir: Path) -> None:
     from turbo_rl.rewards.pool import RewardPool
 
     cfg = load_config(run_dir / "config.yaml")
+    if not (run_dir / "final").is_dir():
+        typer.echo(f"turbo-rl eval: no directory {run_dir / 'final'}: run.save_final was false, "
+                   "or the run was stopped or did not finish (resume it with "
+                   "`turbo-rl train --resume`)", err=True)
+        raise typer.Exit(1)
     adapter = None
     if cfg.model.quantize == "none":
         cfg.model.name, cfg.model.revision = str(run_dir / "final"), None
