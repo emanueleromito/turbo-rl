@@ -51,6 +51,8 @@ class MyTasks:
 - `difficulty` is `tasks.difficulty` (0 by default). Ignore it if you have only one level.
 - Optional: `languages(task)` returns the languages a task has (`["en"]` if missing), and `warm()`
   loads anything slow once per scoring process.
+- An answer whose `score` raises gets 0 and counts in `reward_errors`. The first traceback from
+  `score`, and from `warm()`, is shown as a warning.
 
 ## A JSONL file
 

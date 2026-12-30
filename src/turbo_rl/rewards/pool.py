@@ -1,7 +1,7 @@
 """Reward workers: a process pool that scores answers with a per-answer timeout.
 
-A timeout or a checker exception scores 0 and is counted. After a timeout the pool is replaced,
-since a hung worker cannot be stopped any other way.
+A timeout or a checker exception scores 0 and is counted; the first traceback is warned.
+After a timeout the pool is replaced, since a hung worker cannot be stopped any other way.
 """
 
 from __future__ import annotations
@@ -9,6 +9,8 @@ from __future__ import annotations
 import multiprocessing as mp
 import os
 import threading
+import traceback
+import warnings
 from multiprocessing.context import TimeoutError as MpTimeout
 
 from turbo_rl.rewards.guards import answer_text, apply_guards
@@ -23,20 +25,22 @@ def score_text(source, problem: Problem, text: str, tag_only: bool) -> float:
 
 def _warm(source, ready) -> None:
     """Pool initializer: load a source with a slow first use (`warm()`, e.g. verifiers envs),
-    then report that the worker has started."""
+    then report that the worker has started, with the traceback if `warm()` raised."""
+    error = None
     try:
         if hasattr(source, "warm"):
             source.warm()
     except Exception:  # a dying initializer would be respawned forever; the answers fail instead
-        pass
-    ready.put(True)
+        error = traceback.format_exc()
+    ready.put(error)
 
 
-def _work(args) -> tuple[float, bool]:
+def _work(args) -> tuple[float, str | None]:
+    """The score, and the traceback if the checker raised."""
     try:
-        return score_text(*args), False
+        return score_text(*args), None
     except Exception:
-        return 0.0, True
+        return 0.0, traceback.format_exc()
 
 
 class RewardPool:
@@ -48,6 +52,7 @@ class RewardPool:
         self.workers = workers or min(4, os.cpu_count() or 1)
         self.timeouts = 0
         self.errors = 0
+        self._warned: set[str] = set()  # what has been warned about, once per pool
         self._lock = threading.Lock()  # scoring and evaluation use different threads
         self._pool = self._new_pool()
 
@@ -58,8 +63,14 @@ class RewardPool:
         ready = ctx.Queue()
         pool = ctx.Pool(self.workers, initializer=_warm, initargs=(self.source, ready))
         for _ in range(self.workers):
-            ready.get()
+            self._warn("warm()", ready.get())
         return pool
+
+    def _warn(self, what: str, error: str | None) -> None:
+        """Warn about the first traceback of `what`; later ones are silent."""
+        if error and what not in self._warned:
+            self._warned.add(what)
+            warnings.warn(f"the task's {what} raised (shown once):\n{error}", RuntimeWarning)
 
     def score(self, items: list[tuple[Problem, str]], source=None) -> list[float]:
         """Scores in item order; `source` overrides the pool's (benchmarks in evaluation)."""
@@ -72,8 +83,9 @@ class RewardPool:
         out, restart = [], False
         for job in jobs:
             try:
-                value, failed = job.get(self.timeout_s)
-                self.errors += failed
+                value, error = job.get(self.timeout_s)
+                self.errors += error is not None
+                self._warn("score()", error)
             except MpTimeout:
                 value, restart = 0.0, True
                 self.timeouts += 1
