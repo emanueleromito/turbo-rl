@@ -26,7 +26,8 @@ long, `cluster.async_checkpoint: true` writes the file in the background.
 
 - **What is saved.** Weights, optimizer and learning rate schedule, the position in the training
   problems, the selector, the long queue and open prompts, random state, the step and the counters.
-  In carry-over mode also the scored answers waiting to be trained on.
+  In carry-over mode also the scored answers waiting to be trained on. A checkpoint is read as
+  data and cannot run code.
 - **Exactness.** A strict run resumes exactly. A carry-over run does not:
     - Answers still being written or scored at the save are lost. Their prompts are generated again
       from the first token, with a new seed and the weights of the checkpoint.

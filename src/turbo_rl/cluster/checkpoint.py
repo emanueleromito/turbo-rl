@@ -3,6 +3,9 @@
 A checkpoint is a dict of named states (`trainer`, `scheduler`, `sampler`, ...). A loader takes
 the names it knows and skips the others, so a new part of the run can add its own state without
 breaking older files.
+
+A file is read as data and cannot run code, so a component's `state_dict` must hold only plain
+data (dicts, lists, tuples, numbers, text) and tensors.
 """
 
 from __future__ import annotations
@@ -37,12 +40,11 @@ def save_checkpoint(run_dir, step: int, state: dict, keep: int = 1) -> Path:
 
 
 def load_checkpoint(run_dir) -> dict | None:
-    """The newest checkpoint that loads, or None. A file that does not load (damaged on disk)
-    is skipped with a warning. Tensors are loaded on the CPU."""
+    """The newest checkpoint that loads, or None. A file that does not load (damaged on disk, or
+    holding other objects) is skipped with a warning. Tensors are loaded on the CPU."""
     for path in reversed(_files(run_dir)):
         try:
-            # The queues hold Problem objects; the file is the run's own, not foreign data.
-            state = torch.load(path, map_location="cpu", weights_only=False)
+            state = torch.load(path, map_location="cpu", weights_only=True)
         except Exception as exc:
             warnings.warn(f"skipping checkpoint {path.name}: it does not load ({exc})")
             continue

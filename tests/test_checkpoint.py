@@ -1,4 +1,5 @@
 import random
+from pathlib import Path
 
 import pytest
 import torch
@@ -55,6 +56,25 @@ def test_keep_and_fall_back_over_a_damaged_newest(tmp_path):
     (tmp_path / "checkpoints" / "step_00000003.pt").write_bytes(b"damaged")
     with pytest.warns(UserWarning, match="step_00000003.pt"):
         assert load_checkpoint(tmp_path) == {"step": 2}
+
+
+class _Touch:
+    """Unpickling it in full creates the file."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __reduce__(self):
+        return Path.touch, (self.path,)
+
+
+def test_a_file_with_an_object_is_skipped_and_runs_nothing(tmp_path):
+    marker = tmp_path / "ran"
+    save_checkpoint(tmp_path, 1, {"step": 1})
+    save_checkpoint(tmp_path, 2, {"step": 2, "extra": _Touch(marker)}, keep=2)
+    with pytest.warns(UserWarning, match="step_00000002.pt: it does not load"):
+        assert load_checkpoint(tmp_path) == {"step": 1}
+    assert not marker.exists()
 
 
 def test_background_checkpointer(tmp_path):
