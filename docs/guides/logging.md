@@ -43,6 +43,8 @@ What to look at first:
 - `truncated_share` is the share of answers cut off at the token limit. If it grows, raise
   `rollout.max_new_tokens`.
 - `agreement_gap` should stay small.
+- `entropy_mean` estimates how varied the sampled tokens are. A steady fall towards 0 means the
+  model's answers are getting close to deterministic.
 
 To also get MFU, the share of the GPU's peak speed you are using, set `logging.gpu_peak_tflops` to
 the figure on your GPU's datasheet for the dtype you train in.

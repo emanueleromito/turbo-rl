@@ -15,6 +15,7 @@ measured at start. NVML only says that a kernel was running, not that it did use
 | Zero-variance share | Share of groups where all answers scored the same (dropped groups included) |
 | Lagged-token share | Share of trained tokens from an older weight version |
 | Agreement gap | Mean absolute engine/trainer log-prob difference, in nats |
+| Entropy estimate | Minus the mean engine log-prob of the sampled tokens, in nats, at the sampling temperature (`entropy_mean`) |
 | GPU-hours | GPUs x wall-clock hours, start-up included |
 | Trained tokens per second per GPU | In `summary.json` |
 | Model FLOP/s, MFU | 2N FLOPs per generated token, 6N per trained token (4N with LoRA), N the parameter count, attention left out: a lower bound. MFU needs `logging.gpu_peak_tflops` |

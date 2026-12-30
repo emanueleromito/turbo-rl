@@ -33,6 +33,7 @@ the new run saves its own, which replaces the whole folder.
 | `truncated_share` | Share of answers cut off at the token limit |
 | `completion_tokens_mean` | Mean answer length in tokens |
 | `lagged_token_share` | Share of trained tokens that came from older weights |
+| `entropy_mean` | Minus the mean of the engine's log-probs over all sampled tokens of the step, groups dropped by refill included, in nats. A sample estimate of the per-token entropy at `rollout.temperature`, from the weights that generated each answer. Empty if there were no tokens |
 | `loss` | The loss |
 | `grad_norm` | Gradient norm before clipping. Empty if the step was skipped |
 | `lr` | Learning rate used |

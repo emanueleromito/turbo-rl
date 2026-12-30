@@ -75,6 +75,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | Live control API | [Change a run while it trains](guides/control.md) |
 | W&B, TensorBoard and MLflow logging | [Follow a run](guides/logging.md) |
 | Sample of training and eval answers with their rewards | [Run files](reference/files.md#samplesjsonl) |
+| Entropy estimate of the sampled answers in every step | [Run files](reference/files.md#stepsjsonl) |
 | Evaluation pinned to one weight version | [Scoring and evaluation](guides/scoring.md#in-detail) |
 | QLoRA (does not pass the agreement check yet) | [LoRA and QLoRA](guides/lora.md#qlora) |
 | Single-turn verifiers envs | [Train on a verifiers env](guides/verifiers.md) |

@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from conftest import write_jsonl
 from turbo_rl.cli import app
 from turbo_rl.config import Config, load_config
-from turbo_rl.controller import check_implemented, make_source, request_seed
+from turbo_rl.controller import _step_record, check_implemented, make_source, request_seed
 from turbo_rl.tasks.base import eval_seeds
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,6 +94,20 @@ def test_request_seed():
     assert 0 <= request_seed(1, 2, 3) < 2**63
 
 
+def test_entropy_is_minus_the_mean_logprob_of_all_sampled_tokens():
+    def group(*logprobs):
+        problem = types.SimpleNamespace(task="add", seed=0, language="en")
+        return [types.SimpleNamespace(problem=problem, reward=0.0, finish_reason="stop",
+                                      token_ids=[0] * len(lp), logprobs=lp, version=0,
+                                      in_loss=True) for lp in logprobs]
+
+    result = types.SimpleNamespace(groups=[group([-1.0, -2.0, -3.0], [-0.5])],
+                                   zero_groups=[group([-3.5])],  # dropped by refill: counts too
+                                   train_out={"agreement_gap": None}, version=0,
+                                   stats=lambda: {})
+    assert _step_record(Config(), 1, result, 0)["entropy_mean"] == pytest.approx(2.0)
+
+
 def test_train_eval_report(tmp_path, model_dir):
     path = _config(tmp_path, model_dir)
     res = runner.invoke(app, ["train", str(path)])
@@ -106,6 +120,7 @@ def test_train_eval_report(tmp_path, model_dir):
     for s in steps:
         assert isinstance(s["agreement_gap"], float) and s["weight_version"] == s["step"] - 1
         assert len(s["prompts"]) == 2 and all(t != "mul" for t, _, _ in s["prompts"])
+        assert isinstance(s["entropy_mean"], float) and s["entropy_mean"] >= 0
         assert set(s["shares_pct"]["0"]) >= {"generate", "train", "sync", "idle"}
     seen = [tuple(p) for s in steps for p in s["prompts"]]
     assert len(set(seen)) == len(seen)  # one pass: no problem repeats

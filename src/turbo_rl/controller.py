@@ -180,6 +180,7 @@ def _step_record(cfg, step, result, queued: int) -> dict:
     scored = groups + result.zero_groups  # refill: the dropped groups count here too
     rewards = [r.reward for grp in scored for r in grp]
     same = sum(len({r.reward for r in grp}) == 1 for grp in scored)
+    logprobs = [lp for grp in scored for r in grp for lp in r.logprobs]
     gap = train_out["agreement_gap"]
     if gap is not None and gap > cfg.check.agreement_max_gap:
         warnings.warn(f"step {step}: agreement gap {gap:.4f} nats > {cfg.check.agreement_max_gap}")
@@ -190,6 +191,7 @@ def _step_record(cfg, step, result, queued: int) -> dict:
         "truncated_share": sum(r.finish_reason == "length" for r in flat) / len(flat),
         "completion_tokens_mean": sum(len(r.token_ids) for r in flat) / len(flat),
         "lagged_token_share": lagged_token_share(flat, result.version),
+        "entropy_mean": -sum(logprobs) / len(logprobs) if logprobs else None,
         **train_out,
         "weight_version": result.version,
         **result.stats(),
