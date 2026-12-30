@@ -46,7 +46,8 @@ is left is rounding in the two forward passes, which code cannot remove.
 
 - The check before the first update stops the run when the gap is above
   `check.agreement_max_gap` (0.02 nats) and `loss.mismatch` is `stop` (the default), or when the
-  gap is NaN. With `correct` or `warn`, it only warns. The gap of each later step is logged and
+  gap is NaN. With `correct` or `warn`, it only warns. It runs again on a resume or restart from a
+  checkpoint, where a gap above the limit only warns. The gap of each later step is logged and
   never stops the run.
 - bf16 can fail the check on small models: the gap was 0.028 to 0.029 on Qwen3-0.6B-Base, against
   0.0036 with fp16.

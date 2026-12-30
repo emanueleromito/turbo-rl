@@ -351,6 +351,32 @@ def test_agreement_check_stops_run(tmp_path, model_dir):
     assert _lines(tmp_path / "runs" / "smoke" / "steps.jsonl") == []
 
 
+def test_agreement_check_on_resume_warns_and_stops_only_on_nan(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    base = _config(tmp_path, model_dir)
+    keys = {"cluster": {"checkpoint_every_steps": 1}}
+    first = _edit(base, "res", run={"steps": 1, "save_final": False}, **keys)
+    assert runner.invoke(app, ["train", str(first)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "res"
+
+    # below any gap; loss.mismatch is stop, the default
+    low = {"check": {"agreement_max_gap": -1.0}, **keys}
+    more = _edit(base, "res", run={"steps": 2, "save_final": False}, **low)
+    with pytest.warns(UserWarning, match="agreement check failed.*on a resumed run"):
+        res = runner.invoke(app, ["train", str(more), "--resume", str(run)],
+                            catch_exceptions=False)
+    assert res.exit_code == 0
+    assert [s["step"] for s in _lines(run / "steps.jsonl")] == [1, 2]
+
+    res = runner.invoke(app, ["train", str(_edit(base, "new", **low))])
+    assert "agreement check failed" in str(res.exception)
+
+    monkeypatch.setattr(controller, "_gaps", lambda logps, done: [float("nan")])
+    res = runner.invoke(app, ["train", str(more), "--resume", str(run)])
+    assert "agreement check failed" in str(res.exception) and "nan" in str(res.exception)
+
+
 def test_agreement_mismatch_correct_goes_on(tmp_path, model_dir):
     """`loss.mismatch: correct` warns at the failed check and weights the loss instead."""
     path = _edit(_config(tmp_path, model_dir, agreement_max_gap=0.0), "corr",

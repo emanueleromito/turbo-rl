@@ -2,7 +2,9 @@
 
 Before the first update, the agreement check compares engine and trainer log-probabilities.
 Above `check.agreement_max_gap` it stops the run with `loss.mismatch: stop` (or a NaN gap) and
-only warns with `correct` or `warn`. The gap of each step is logged, with a warning above the max.
+only warns with `correct` or `warn`. It runs again on a resume or restart from a checkpoint, where
+a gap above the max only warns (a NaN gap still stops). The gap of each step is logged, with a
+warning above the max.
 
 Checkpoints hold named states (trainer, sampler, selector, scheduler, rng); a new component adds
 its own name. A lost worker raises WorkerLost; with `cluster.max_restarts` the run relaunches the
@@ -146,8 +148,9 @@ async def _sample_slots(rec: EventRecorder, engine) -> None:
         await asyncio.sleep(SLOT_PERIOD_S)
 
 
-async def agreement_check(cfg, engine, trainer, problems) -> float:
-    """Mean |engine - trainer| log-probability over `check.agreement_samples` answers."""
+async def agreement_check(cfg, engine, trainer, problems, resumed: bool = False) -> float:
+    """Mean |engine - trainer| log-probability over `check.agreement_samples` answers.
+    On a `resumed` run, a gap above the maximum only warns; NaN and no tokens still stop."""
     g = cfg.rollout.group_size
     k = math.ceil(cfg.check.agreement_samples / g)
     groups = await asyncio.gather(*[
@@ -162,10 +165,12 @@ async def agreement_check(cfg, engine, trainer, problems) -> float:
     if not gap <= cfg.check.agreement_max_gap:  # also stops on NaN
         msg = (f"agreement check failed: mean |engine - trainer| log-prob {gap:.4f} nats > "
                f"{cfg.check.agreement_max_gap} over {len(gaps)} tokens of {len(done)} answers")
-        if cfg.loss.mismatch == "stop" or math.isnan(gap):
+        if math.isnan(gap) or (cfg.loss.mismatch == "stop" and not resumed):
             raise RuntimeError(msg)
-        # loss.mismatch: correct weights the loss by pi_trainer / pi_engine; warn only reports
-        warnings.warn(f"{msg}; going on with loss.mismatch={cfg.loss.mismatch}")
+        # loss.mismatch: correct weights the loss by pi_trainer / pi_engine; warn only reports.
+        # A resumed run has trained weights, and a gap that grew in training never stops a run.
+        why = "on a resumed run" if resumed else f"with loss.mismatch={cfg.loss.mismatch}"
+        warnings.warn(f"{msg}; going on {why}")
     return gap
 
 
@@ -340,7 +345,8 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             if control and "train.learning_rate" in control.overrides:
                 trainer.set_learning_rate(control.overrides["train.learning_rate"])
             engine.load_weights(trainer.version, trainer.weights())
-        start_gap = await agreement_check(cfg, engine, trainer, iter(make_sampler()))
+        start_gap = await agreement_check(cfg, engine, trainer, iter(make_sampler()),
+                                          resumed=saved is not None)
         startup_s = time.monotonic() - t_start - (saved["elapsed_s"] if saved else 0)
 
         def counters() -> dict:

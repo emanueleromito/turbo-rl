@@ -28,6 +28,10 @@ gap again.
 - The check generates `ceil(check.agreement_samples / group_size)` groups. The gap is the mean
   absolute difference on the sampled tokens, in nats. A gap that is not a number always stops the
   run.
+- The check runs again when a run goes on from a checkpoint (`--resume`, or a restart after a lost
+  worker), now on the trained weights. There a gap above the limit only warns, even with
+  `loss.mismatch: stop`. A gap that is not a number, or no tokens to compare, still stops the run.
+  A restart with no checkpoint begins again and can stop like a new run.
 - The gap of every step is logged too (`agreement_gap` in `steps.jsonl`), with a warning above the
   limit. After the first update it never stops the run.
 - The mismatch KL `k3 = r - 1 - log r`, with r the trainer/engine ratio, is logged by how many
