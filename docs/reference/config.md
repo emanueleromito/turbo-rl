@@ -29,6 +29,8 @@ These are checked when the config loads (`config.py`):
 - `loss.clip_low`, `loss.clip_high`, `loss.overlong_buffer`, `loss.length_penalty` and
   `loss.max_staleness` must be >= 0.
 - `eval.every_steps`, `cluster.checkpoint_every_steps` and `rollout.temperature` must be above 0.
+- `rollout.group_size` must be >= 2, `rollout.prompts_per_step` >= 1, and `rollout.over_request`
+  >= 1 when set.
 - `loss.overlong_buffer` must be below `rollout.max_new_tokens`.
 
 These are checked when the run starts (`controller.check_implemented` and the components):

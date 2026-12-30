@@ -49,11 +49,12 @@ class ModelConfig(_Model):
 
 class RolloutConfig(_Model):
     backend: Literal["vllm", "hf"] = "vllm"
-    group_size: int = 8
-    prompts_per_step: int = 32
+    group_size: int = Field(8, ge=2)  # a group of one has advantage 0: nothing is learned
+    prompts_per_step: int = Field(32, ge=1)
     max_new_tokens: int = 1024
     temperature: float = Field(1.0, gt=0)  # > 0: log-probs divide by it
-    over_request: float | None = None  # resolved by Config: 1.25 strict, 1.5 carryover
+    # resolved by Config: 1.25 strict, 1.5 carryover; below 1 a step waits forever
+    over_request: float | None = Field(None, ge=1)
     long_queue: bool = True
     straggler_stop: bool = False
     engine_memory_fraction: float = 0.45

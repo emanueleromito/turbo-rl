@@ -122,6 +122,20 @@ def test_bad_loss_settings(loss):
         Config.model_validate({"loss": loss})
 
 
+@pytest.mark.parametrize("key, value", [
+    ("over_request", 0.75),
+    ("over_request", 0),
+    ("group_size", 1),
+    ("group_size", 0),
+    ("prompts_per_step", 0),
+])
+def test_rollout_sizes_that_hang_or_train_nothing_are_refused(tmp_path, key, value):
+    p = tmp_path / "c.yaml"
+    p.write_text(yaml.safe_dump({"rollout": {key: value}}))
+    with pytest.raises(ValidationError, match=f"rollout.{key}"):
+        load_config(p)
+
+
 @pytest.mark.parametrize("override", [
     {"rollout": {"temperature": 0}},
     {"eval": {"every_steps": 0}},

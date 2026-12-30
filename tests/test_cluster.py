@@ -42,9 +42,10 @@ def _config(tmp_path, model_dir, **cluster):
 
 def _alive(pid: int) -> bool:
     if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True,
-                             text=True).stdout
-        return str(pid) in out.split()
+        # bytes: tasklist's messages are localized, in a code page text mode may fail to decode
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                             capture_output=True).stdout
+        return str(pid).encode() in out.split()
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
