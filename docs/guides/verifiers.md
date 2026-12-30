@@ -30,7 +30,8 @@ rewards:
 - Refused: multi-turn, tool and image envs, rubrics that score a whole group, and
   `tasks.difficulty` other than 0.
 - Envs with an LLM judge are refused unless `tasks.verifiers.allow_judge: true`. Every answer
-  then costs one paid API call (and may need a larger `rewards.timeout_seconds`), and the judge's
+  then costs one paid API call (and may need a larger `rewards.timeout_seconds`; after a timeout,
+  unfinished answers are scored again, which can repeat their calls), and the judge's
   output becomes training signal. Check the judge model's licence and terms, and record which
   model judged.
 

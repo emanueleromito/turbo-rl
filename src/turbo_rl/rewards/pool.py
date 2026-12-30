@@ -1,7 +1,8 @@
 """Reward workers: a process pool that scores answers with a per-answer timeout.
 
 A timeout or a checker exception scores 0 and is counted; the first traceback is warned.
-After a timeout the pool is replaced, since a hung worker cannot be stopped any other way.
+On a timeout the pool is replaced at once, since a hung worker cannot be stopped any other way,
+and the unfinished answers are submitted again.
 """
 
 from __future__ import annotations
@@ -78,21 +79,25 @@ class RewardPool:
             return self._score(items, source or self.source)
 
     def _score(self, items, source) -> list[float]:
-        jobs = [self._pool.apply_async(_work, ((source, p, t, self.tag_only),))
-                for p, t in items]
-        out, restart = [], False
-        for job in jobs:
+        args = [(source, p, t, self.tag_only) for p, t in items]
+        jobs = [self._pool.apply_async(_work, (a,)) for a in args]
+        out = []
+        for i in range(len(jobs)):
+            # every earlier job is done, so a live worker has this one or is about to take it
             try:
-                value, error = job.get(self.timeout_s)
+                value, error = jobs[i].get(self.timeout_s)
                 self.errors += error is not None
                 self._warn("score()", error)
             except MpTimeout:
-                value, restart = 0.0, True
+                value = 0.0
                 self.timeouts += 1
+                # replace the pool now, so that no later answer waits behind the hung one
+                self._pool.terminate()
+                self._pool = self._new_pool()
+                for j in range(i + 1, len(jobs)):
+                    if not jobs[j].ready():  # finished scores are kept
+                        jobs[j] = self._pool.apply_async(_work, (args[j],))
             out.append(value)
-        if restart:
-            self._pool.terminate()
-            self._pool = self._new_pool()
         return out
 
     def close(self) -> None:

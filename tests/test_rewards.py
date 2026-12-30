@@ -64,6 +64,20 @@ def test_pool_timeout_and_errors():
         pool.close()
 
 
+@pytest.mark.parametrize("workers, answers", [
+    (1, ["slow", "ok"]),
+    (2, ["slow", "slow", "slow", "ok", "ok"]),
+])
+def test_pool_hung_checks_do_not_zero_queued_answers(workers, answers):
+    pool = RewardPool(SlowSource(), timeout_s=2, workers=workers)
+    try:
+        scores = pool.score([(P, f"<answer>{a}</answer>") for a in answers])
+        assert scores == [float(a == "ok") for a in answers]
+        assert (pool.timeouts, pool.errors) == (answers.count("slow"), 0)
+    finally:
+        pool.close()
+
+
 class BrokenWarmSource(SlowSource):
     def warm(self):
         raise RuntimeError("warm bug")
