@@ -377,6 +377,9 @@ class CarryoverScheduler(_Scheduler):
 
     async def _run_group(self, run: _Run, seed: int) -> None:
         group = await self._generate(run, seed)
+        if self._closing and run.cancelled:
+            self._requeue([run.gid])  # a cut-off answer is not trained on: run the prompt again
+            return
         self._fill()
         await self._score(group)
         if group_version(group) < self._oldest():
@@ -397,6 +400,7 @@ class CarryoverScheduler(_Scheduler):
     async def run_step(self, step: int, rec) -> StepResult:
         """Run one step: wait for enough scored groups, train, sync."""
         self._begin(step)
+        self._closing = False  # run.steps may be raised after drain()
         need, start, self._stale, self._refill = (self.cfg.rollout.prompts_per_step, rec.clock(),
                                                   0, True)
         self._fill()
@@ -448,8 +452,9 @@ class CarryoverScheduler(_Scheduler):
                 raise self._error
 
     async def drain(self) -> None:
-        """Stop every running group; its prompt goes back to the queue with the next save."""
+        """Stop every running group and put its prompt back on the queue."""
         self._closing = True
+        await asyncio.sleep(0)  # the engine ignores a cancel for a group it has not seen yet
         self._cancel(list(self.open.values()))
         while self._tasks:
             await self._wait()

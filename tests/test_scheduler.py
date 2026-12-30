@@ -427,6 +427,65 @@ def test_carryover_drain_serves_one_version_at_a_time():
     assert len(set(seen)) == len(seen)
 
 
+def test_carryover_goes_on_after_drain():
+    """run.steps raised during the last step: run_step is called again after drain()."""
+    engine = FakeEngine(lambda p: 2 + p.seed % 3, 24)
+    launched = []
+    generate = engine.generate
+
+    async def spy(problem, *args, **kw):
+        launched.append(problem.seed)
+        return await generate(problem, *args, **kw)
+
+    engine.generate = spy
+    cfg = _cfg("carryover", refill=True, over_request=1.5)
+    loop = VirtualLoop()
+    loop.cost = {"step": 1}
+
+    async def main():
+        sched = CarryoverScheduler(cfg, engine, FakeTrainer(), _problems(), _zero_every_third)
+        out = [await sched.run_step(1, EventRecorder(clock=loop.time))]
+        await sched.drain()
+        drained, first_new = [p.seed for p in sched.queue], sched.next_gid
+        for step in (2, 3, 4):
+            out.append(await sched.run_step(step, EventRecorder(clock=loop.time)))
+        await sched.drain()
+        return out, drained, first_new
+
+    try:
+        out, drained, first_new = loop.run_until_complete(main())
+    finally:
+        loop.close()
+    assert drained and all(launched.count(s) >= 2 for s in drained)
+    assert all(x.finish_reason == "stop" for r in out for g in r.groups for x in g)
+    # refill is on again: no group launched after drain() is trained on without signal
+    assert all(g[0].problem.seed % 3 for r in out for g in r.groups
+               if g[0].group_id >= first_new)
+
+
+def test_carryover_trains_stopped_stragglers_after_drain():
+    """A straggler stop after drain() is not a drain cancel: the group is trained on."""
+    # 80 slots: at most 4 answers are stopped in a step
+    engine = FakeEngine(lambda p: [1, 1, 1, 30], 80, rate=10)
+    cfg = _cfg("carryover", straggler_stop=True)
+    loop = VirtualLoop()
+    loop.cost = {"step": 1}
+
+    async def main():
+        sched = CarryoverScheduler(cfg, engine, FakeTrainer(), _problems(), _score)
+        await sched.run_step(1, EventRecorder(clock=loop.time))
+        await sched.drain()
+        out = await sched.run_step(2, EventRecorder(clock=loop.time))
+        await sched.drain()
+        return out
+
+    try:
+        out = loop.run_until_complete(main())
+    finally:
+        loop.close()
+    assert out.stats()["stopped_answers"] == 4
+
+
 def test_carryover_refills_during_the_update():
     engine = FakeEngine(lambda p: 1 + p.seed % 4, 24)
     launches = []
