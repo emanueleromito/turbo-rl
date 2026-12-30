@@ -6,6 +6,10 @@ Workers on several GPUs and machines, and checkpoints. See [Several GPUs and mac
 
 ::: turbo_rl.cluster.launcher
 
+## cluster.ray_launcher
+
+::: turbo_rl.cluster.ray_launcher
+
 ## cluster.worker
 
 ::: turbo_rl.cluster.worker

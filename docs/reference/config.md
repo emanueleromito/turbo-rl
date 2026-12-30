@@ -46,8 +46,8 @@ These are checked when the run starts (`controller.check_implemented` and the co
 - `tasks.source: verifiers` needs `tasks.verifiers.env`, `tasks.difficulty: 0`, and
   `tasks.verifiers.allow_judge: true` for an env with an LLM judge.
 - `tasks.curriculum.promote: true` needs at least one task with `tasks.difficulty >= 1`.
-- `cluster.launcher: ssh` needs `cluster.hosts_file`; `external` needs `cluster.workers` and
-  `TURBO_RL_TOKEN`.
+- `cluster.launcher: ssh` needs `cluster.hosts_file`; `ray` needs `cluster.workers` and the `ray`
+  package; `external` needs `cluster.workers` and `TURBO_RL_TOKEN`.
 - `model.quantize: nf4` needs a CUDA GPU.
 - A task in `tasks.held_out_tasks` is never used for training.
 
@@ -255,10 +255,11 @@ column is YAML `null` (Python `None`).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `cluster.launcher` | `Literal["local", "ssh", "slurm", "external"]` | `local` | how workers start: `local`, `ssh`, `slurm`, or `external` |
+| `cluster.launcher` | `Literal["local", "ssh", "slurm", "ray", "external"]` | `local` | how workers start: `local`, `ssh`, `slurm`, `ray`, or `external` |
 | `cluster.hosts_file` | `str \| None` | `null` | ssh: file with one host per line (`#` lines skipped) |
-| `cluster.workers` | `int \| None` | `null` | external only: how many workers to wait for |
+| `cluster.workers` | `int \| None` | `null` | external and ray: how many workers, one per GPU |
 | `cluster.controller_port` | `int` | `5555` | port workers connect to (cluster mode) |
+| `cluster.controller_address` | `str \| None` | `null` | ray: the host name or address of this machine that workers connect to; null = found automatically |
 | `cluster.checkpoint_every_steps` | `int` | `50` | write a checkpoint every this many steps |
 | `cluster.keep_checkpoints` | `int` | `1` | newest files kept; 2 or more lets a resume skip a damaged one |
 | `cluster.async_checkpoint` | `bool` | `false` | copy the state to the CPU, write it in a thread |

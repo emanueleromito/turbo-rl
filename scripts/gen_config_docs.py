@@ -105,7 +105,7 @@ MEANINGS = {
     "logging.mlflow_experiment": "MLflow experiment name",
     "logging.gpu_peak_tflops": "one GPU's dense peak TFLOP/s for model.dtype; "
                                "adds `mfu` to summary.json",
-    "cluster.launcher": "how workers start: `local`, `ssh`, `slurm`, or `external`",
+    "cluster.launcher": "how workers start: `local`, `ssh`, `slurm`, `ray`, or `external`",
     "cluster.hosts_file": "ssh: file with one host per line (`#` lines skipped)",
     "cluster.controller_port": "port workers connect to (cluster mode)",
     "cluster.checkpoint_every_steps": "write a checkpoint every this many steps",

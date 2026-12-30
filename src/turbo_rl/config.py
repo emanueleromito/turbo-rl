@@ -245,10 +245,13 @@ class LoggingConfig(_Model):
 
 class ClusterConfig(_Model):
     # external: start no workers; `workers` of them connect with the token in TURBO_RL_TOKEN
-    launcher: Literal["local", "ssh", "slurm", "external"] = "local"
+    launcher: Literal["local", "ssh", "slurm", "ray", "external"] = "local"
     hosts_file: str | None = None
-    workers: int | None = None  # external only: how many workers to wait for
+    workers: int | None = None  # external and ray: how many workers, one per GPU
     controller_port: int = 5555
+    # ray: the host name or address of this machine that workers connect to;
+    # null = found automatically
+    controller_address: str | None = None
     checkpoint_every_steps: int = Field(50, gt=0)
     keep_checkpoints: int = 1  # newest files kept; 2 or more lets a resume skip a damaged one
     async_checkpoint: bool = False  # copy the state to the CPU, write it in a thread

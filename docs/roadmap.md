@@ -37,7 +37,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
   engine replicas (prime-rl, verl, slime).
 - Mixture-of-experts models: expert and context parallelism, FP8, offloading, Megatron (prime-rl,
   verl, NeMo-RL, ROLL).
-- Ray, Kubernetes and SkyPilot launchers (verl, OpenRLHF, AReaL, NeMo-RL). Any of them can already
+- Kubernetes and SkyPilot launchers (verl, OpenRLHF, AReaL, NeMo-RL). Either can already
   start the workers with `cluster.launcher: external`.
 
 **Training methods**
@@ -71,6 +71,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | Carry-over checkpoints that keep the buffered answers | [Checkpoints and restarts](guides/resume.md) |
 | A copy of each checkpoint on S3 or GCS, and resume from it on a new machine | [Checkpoints and restarts](guides/resume.md#a-copy-on-s3-or-gcs) |
 | Start or resume with the same command (`--resume auto`) | [Checkpoints and restarts](guides/resume.md#machines-that-can-be-taken-away) |
+| Workers started on a Ray cluster | [Several GPUs and machines](guides/multi-machine.md#ray) |
 | Live control API | [Change a run while it trains](guides/control.md) |
 | Heartbeat to a monitoring address | [Follow a run](guides/logging.md#be-told-when-a-run-stops) |
 | W&B, TensorBoard, MLflow and SwanLab logging | [Follow a run](guides/logging.md) |

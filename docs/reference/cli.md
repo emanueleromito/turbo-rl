@@ -121,7 +121,7 @@ Writes `gpu.jsonl` and `summary.json`, and exits with the command's own exit cod
 turbo-rl worker --controller HOST:PORT --gpu INDEX
 ```
 
-Run one worker of a run on several GPUs. The launchers `local`, `ssh` and `slurm` call this for you;
+Run one worker of a run on several GPUs. The launchers `local`, `ssh`, `slurm` and `ray` call this for you;
 with `external` you [start it yourself](../guides/multi-machine.md#anything-else). The token is read
 from `TURBO_RL_TOKEN`.
 

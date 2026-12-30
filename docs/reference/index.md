@@ -20,7 +20,7 @@ Everything you can call, set or read. To learn turbo-rl, start with the [guides]
 | [Engines](python/engine.md) | `engine.base`, `engine.vllm`, `engine.hf`, `engine.prompting`, `engine.vllm_compat` |
 | [Trainer and loss](python/trainer.md) | `trainer.ddp`, `trainer.loss` |
 | [Scheduling](python/scheduling.md) | `scheduler`, `selector`, `buffer` |
-| [Cluster](python/cluster.md) | `cluster.launcher`, `cluster.worker`, `cluster.transport`, `cluster.checkpoint`, `cluster.remote` |
+| [Cluster](python/cluster.md) | `cluster.launcher`, `cluster.ray_launcher`, `cluster.worker`, `cluster.transport`, `cluster.checkpoint`, `cluster.remote` |
 | [Profiling and logging](python/profiling.md) | `profiler.events`, `profiler.nvml`, `profiler.summary`, `report`, `dashboard`, `loggers`, `wandb_log`, `heartbeat` |
 
 Most people only need two things from Python: [`Problem`](python/tasks.md#turbo_rl.tasks.base.Problem),

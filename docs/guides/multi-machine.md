@@ -28,6 +28,29 @@ local one. This machine trains only if it is in the hosts file.
 Set `cluster.launcher: slurm` and run `turbo-rl train` inside the allocation, from a batch script.
 It reads the node list and starts one worker per GPU with `srun`.
 
+## Ray
+
+```yaml
+cluster:
+  launcher: ray
+  workers: 16                 # total GPUs
+  controller_port: 5555
+  controller_address: null    # set it if workers cannot reach the address Ray reports
+```
+
+The Ray cluster must already be running, with this machine part of it. Run `turbo-rl train` on this
+machine. It starts one task per worker, each asking Ray for one GPU. If there are not enough free
+GPUs, the tasks wait, and the run ends with an error after 600 s.
+
+- Install Ray yourself (`pip install ray`): turbo-rl does not depend on it.
+- Every node needs turbo-rl installed with the same Python version, the same working directory, and
+  a route to this machine on `controller_port`.
+- A local model, and the task files and code the config uses (such as a local `tasks.path` file),
+  must be at the same path on every node, because each worker reads them.
+- The run directory must be on a shared disk, because a worker writes `final/`.
+- Anyone who can use the Ray cluster can run code on it, so use one that only trusted people can
+  reach.
+
 ## Anything else
 
 For Kubernetes, a cloud service, or any tool that starts the machines itself:
@@ -51,8 +74,8 @@ turbo-rl worker --controller <host>:<port> --gpu <i>
   sends far less.
 - `ssh` counts the GPUs with `nvidia-smi` on each host. `slurm` reads the nodes with
   `scontrol show hostnames $SLURM_JOB_NODELIST`.
-- `local`, `ssh` and `slurm` make a random token per run and pass it to the workers. Only `external`
-  needs you to set it.
+- `local`, `ssh`, `slurm` and `ray` make a random token per run and pass it to the workers. Only
+  `external` needs you to set it.
 - The PyTorch master is the first worker: on the controller's host, or at the first remote host's
   address.
 - One process, the controller, holds no model. It sends prompts to the workers and gets back tokens,

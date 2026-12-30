@@ -72,6 +72,10 @@ def check_implemented(cfg) -> None:
     if cfg.cluster.max_restarts < 0:
         raise ValueError("cluster.max_restarts must be >= 0")
     make_remote(cfg)  # a missing package fails here
+    if cfg.cluster.launcher == "ray":
+        from turbo_rl.cluster.ray_launcher import check_ray
+
+        check_ray(cfg)
     if cfg.mode == "carryover" and not (cfg.model.lora.enabled or cfg.train.carryover_drain):
         raise ValueError("mode carryover needs model.lora.enabled or train.carryover_drain: "
                          "running answers finish on the weights they started with")

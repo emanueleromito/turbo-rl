@@ -1,8 +1,9 @@
-"""Starts one worker per GPU (locally, over SSH or under Slurm, or waits for workers another tool
-starts) and hides them behind the Engine and Trainer interfaces the controller uses on one GPU.
+"""Starts one worker per GPU (locally, over SSH, under Slurm or on a Ray cluster, or waits for
+workers another tool starts) and hides them behind the Engine and Trainer interfaces the controller
+uses on one GPU.
 
-The controller machine must be one of the machines that run workers: its workers get the first
-ranks, and rank 0 writes the saved model.
+Workers on the controller's machine get the first ranks, and rank 0 writes the saved model. With
+`ssh` and `slurm` the controller machine must be one of the machines that run workers.
 """
 
 from __future__ import annotations
@@ -86,7 +87,11 @@ class Processes:
     """The worker processes started from this machine."""
 
     def __init__(self) -> None:
-        self.running: list[tuple[str, subprocess.Popen]] = []
+        self.running: list[tuple[str, subprocess.Popen]] = []  # or objects that act like one
+
+    def add(self, label: str, process) -> None:
+        """Watch a process started elsewhere: it needs poll, returncode, wait and kill."""
+        self.running.append((label, process))
 
     def start(self, label: str, argv: list[str], token: str, stdin_token: bool = False) -> None:
         """Start a process with the run token in its environment, or on its stdin."""
@@ -391,6 +396,21 @@ def _start(cfg, workers: int | None):
         if not os.environ.get("TURBO_RL_TOKEN"):
             raise ValueError("cluster.launcher external needs the run token in TURBO_RL_TOKEN")
         return f"*:{c.controller_port}", c.workers, lambda procs, port, token: None
+    if c.launcher == "ray":
+        from turbo_rl.cluster import ray_launcher
+
+        ray_launcher.check_ray(cfg)
+        ray = ray_launcher.import_ray()
+        ray.init(address="auto", ignore_reinit_error=True)  # joins the running cluster
+        address = c.controller_address or ray.util.get_node_ip_address()
+
+        def start(procs, port, token):
+            task = ray.remote(num_gpus=1, max_retries=0)(ray_launcher.run_worker_process)
+            for i in range(c.workers):
+                ref = task.remote(f"{address}:{port}", os.getcwd(), token)
+                procs.add(f"ray task {i}", ray_launcher.RayTask(ref))
+
+        return f"*:{c.controller_port}", c.workers, start
     nodes = subprocess.run(["scontrol", "show", "hostnames", os.environ["SLURM_JOB_NODELIST"]],
                            capture_output=True, text=True, check=True).stdout.split()
     gpus = torch.cuda.device_count()
