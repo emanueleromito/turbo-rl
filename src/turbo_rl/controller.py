@@ -452,6 +452,9 @@ def train(cfg, resume=None) -> Path:
     run_dir.mkdir(parents=True, exist_ok=True)
     if saved is None:
         _fresh_files(run_dir)
+        # not in _fresh_files: a restart from step 0 goes on with the logger that is open
+        for name in ("wandb_id.txt", "mlflow_id.txt", "summary.json"):
+            (run_dir / name).unlink(missing_ok=True)
     (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg.model_dump(), sort_keys=False),
                                          encoding="utf-8")
     log = make_logger(cfg, run_dir)

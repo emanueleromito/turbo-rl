@@ -170,6 +170,39 @@ def test_wandb_mirrors_the_records(tmp_path, model_dir, monkeypatch):
     assert calls[-1][0] == "finish" and calls[-1][1]["steps"] == 2
 
 
+def test_new_run_in_a_used_dir_starts_over(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    calls = []
+    fake = types.ModuleType("wandb")
+    fake.__spec__ = importlib.machinery.ModuleSpec("wandb", None)
+    fake.init = lambda **kw: _FakeRun(calls, **kw)
+    monkeypatch.setitem(sys.modules, "wandb", fake)
+    path = _edit(_config(tmp_path, model_dir), "again", run={"steps": 2, "save_final": False},
+                 cluster={"checkpoint_every_steps": 1},
+                 logging={"wandb": True, "wandb_mode": "offline"})
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "again"
+    assert (run / "summary.json").exists()
+
+    run_step = controller.StrictScheduler.run_step
+
+    async def killed(self, step, rec):
+        if step == 2:
+            raise RuntimeError("killed")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", killed)
+    assert "killed" in str(runner.invoke(app, ["train", str(path)]).exception)
+    assert not (run / "summary.json").exists()  # the first run's summary is gone
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", run_step)
+    assert runner.invoke(app, ["train", str(path), "--resume", str(run)],
+                         catch_exceptions=False).exit_code == 0
+    first, second, resumed = [c[1]["id"] for c in calls if c[0] == "init"]
+    assert first != second == resumed
+
+
 def test_save_final_off(tmp_path, model_dir):
     path = _edit(_config(tmp_path, model_dir), "nosave", run={"steps": 1, "save_final": False})
     assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0

@@ -3,6 +3,9 @@
 A run writes to `<run.output_dir>/<run.name>/`. The `.jsonl` files have one JSON object per line and
 grow while the run goes on.
 
+A new run (without `--resume`) in a directory that was used before empties or deletes the earlier
+run's records, checkpoints, W&B and MLflow ids and `summary.json`.
+
 | File | Written |
 |---|---|
 | `config.yaml` | At the start: the full config, defaults filled in |
