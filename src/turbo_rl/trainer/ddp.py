@@ -96,6 +96,18 @@ def add_lora(model, cfg, adapter_name: str = "default"):
         return get_peft_model(model, lora, adapter_name=adapter_name)
 
 
+def _disable_dropout(model) -> None:
+    """Set every dropout probability to 0, so that the trainer computes the same function as the
+    engine. The model stays in train() mode, which gradient checkpointing needs."""
+    for m in model.modules():
+        if isinstance(m, torch.nn.Dropout):
+            m.p = 0.0
+        # some architectures keep the probability as a number and call functional dropout
+        for name in ("dropout", "attention_dropout", "activation_dropout"):
+            if isinstance(getattr(m, name, None), float):
+                setattr(m, name, 0.0)
+
+
 def quantization_config(cfg):
     """bitsandbytes settings of the 4-bit base, or None. NF4 with double quantization, computed
     in the run dtype: the same as vLLM's in-flight loader (vllm-bnb-plugin 0.0.3,
@@ -144,6 +156,7 @@ class Trainer:
         if cfg.model.gradient_checkpointing:
             self.lm.gradient_checkpointing_enable({"use_reentrant": False})
         self.lm.config.use_cache = False
+        _disable_dropout(self.model)
         self.model.train()
         t = cfg.train
         self.params = [p for p in self.model.parameters() if p.requires_grad]

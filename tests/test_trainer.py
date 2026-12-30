@@ -79,6 +79,37 @@ def test_micro_batches_are_sorted_by_length(tokenizer, monkeypatch):
     _assert_same(_weights(one), _weights(two), 1e-5)
 
 
+def _dropout_model(tokenizer, arch):
+    """A tiny random model whose config has dropout above 0: GPT-2 has `nn.Dropout` modules (0.1
+    by default), Qwen3 an `attention_dropout` number."""
+    from transformers import GPT2Config, GPT2LMHeadModel
+
+    torch.manual_seed(0)
+    if arch == "gpt2":
+        return GPT2LMHeadModel(GPT2Config(
+            vocab_size=len(tokenizer), n_embd=32, n_layer=2, n_head=4, n_positions=1024,
+            eos_token_id=tokenizer.eos_token_id, bos_token_id=tokenizer.eos_token_id))
+    model = make_model(tokenizer)
+    for layer in model.model.layers:
+        layer.self_attn.attention_dropout = 0.5
+    return model
+
+
+@pytest.mark.parametrize("arch", ["gpt2", "qwen3"])
+@pytest.mark.parametrize("lora", [False, True])
+@pytest.mark.parametrize("checkpointing", [False, True])
+def test_logps_run_without_dropout(tokenizer, arch, lora, checkpointing):
+    cfg = Config.model_validate({"model": {"lora": {"enabled": lora, "rank": 4, "alpha": 8},
+                                           "gradient_checkpointing": checkpointing},
+                                 "train": {"micro_batch": 2}})
+    trainer = Trainer(cfg, tokenizer, _dropout_model(tokenizer, arch))
+    rollouts, _ = _batch()
+    assert trainer.model.training
+    first, second = trainer.logps(rollouts), trainer.logps(rollouts)
+    trainer.model.eval()
+    assert first == second == trainer.logps(rollouts)
+
+
 def _fp16_trainer(tokenizer, **train):
     cfg = Config.model_validate({"model": {"dtype": "fp16"},
                                  "train": {"learning_rate": 1e-3, "micro_batch": 2, **train}})
