@@ -16,6 +16,7 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - Resuming a carry-over run with its saved answers on the vLLM engine.
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`.
+- Waiting for a real machine that went away (`cluster.restart_wait_seconds`).
 
 ## Speed
 
@@ -75,9 +76,13 @@ is left is rounding in the two forward passes, which code cannot remove.
 ## Failures, checkpoints and control
 
 - A lost worker stops the run. With `cluster.max_restarts` (0 by default) the controller restarts
-  all workers, not only the lost one, and resumes from the last checkpoint, so the steps since
-  then are trained again. It does not wait for a machine to come back: on `ssh` or `slurm` the
-  same hosts must still be reachable.
+  the workers and resumes from the last checkpoint, so the steps since then are trained again. On
+  `ssh` or `slurm` the restart uses the same hosts. `cluster.restart_wait_seconds` (0 by default)
+  sets how long it keeps trying while one of them is away.
+- Restarting only the lost worker is not built. All workers share one torch process group, which
+  cannot take a replacement, and the vLLM engine lives in the same process and uses that group. A
+  replacement has to load the model from the start anyway and the others would wait for it, so all
+  of them are started again.
 - Checkpoints are stored on the run dir's disk only; S3 or GCS is not built.
 - A carry-over run does not resume exactly. Answers still being written or scored at the save are
   lost, and their prompts are generated again from the first token, with a new seed and the weights

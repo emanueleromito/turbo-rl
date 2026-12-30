@@ -8,8 +8,9 @@ warning above the max.
 
 Checkpoints hold named states (trainer, sampler, selector, scheduler, rng); a new component adds
 its own name. A lost worker raises WorkerLost; with `cluster.max_restarts` the run relaunches the
-workers and goes on from the last checkpoint. With `control.enabled`, commands from the control
-API (control.py) apply between steps.
+workers and goes on from the last checkpoint, trying the start again for up to
+`cluster.restart_wait_seconds`. With `control.enabled`, commands from the control API
+(control.py) apply between steps.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from turbo_rl.trainer.ddp import Trainer, _gaps
 SLOT_PERIOD_S = 0.1
 PAUSE_POLL_S = 0.1
 LOST_WAIT_S = 5.0  # after an error, how long to wait for the hub to see a lost worker
+RESTART_PAUSE_S = 10.0  # between two tries to start the workers again
 
 
 def check_implemented(cfg) -> None:
@@ -118,6 +120,25 @@ def make_backends(cfg, tokenizer):
         return make_cluster(cfg, tokenizer)
     trainer = Trainer(cfg, tokenizer)
     return make_engine(cfg, tokenizer), trainer
+
+
+async def _start_backends(cfg, tokenizer, wait_s: float, restart: int):
+    """`make_backends`, tried again after a failed start until `wait_s` seconds have passed.
+    The error raised after a wait has `gave_up` set: it ends the run, also if it is a WorkerLost."""
+    deadline = time.monotonic() + wait_s
+    tries = 0
+    while True:
+        try:
+            return make_backends(cfg, tokenizer)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            tries += 1
+            if time.monotonic() >= deadline:
+                e.gave_up = wait_s > 0
+                raise
+            # both numbers in the message, or Python shows a repeated warning only once
+            warnings.warn(f"restart {restart}: try {tries} to start the workers again failed: "
+                          f"{type(e).__name__}: {e}")
+        await asyncio.sleep(RESTART_PAUSE_S)
 
 
 def load_tokenizer(cfg):
@@ -321,7 +342,8 @@ async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bo
 
 
 async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=None,
-                 control=None) -> dict:
+                 control=None, restarts=(), started: list | None = None) -> dict:
+    """One attempt of the run. `started` gets an entry each time the workers come up."""
     source = make_source(cfg)
     tasks = train_tasks(cfg, source)
     seed = cfg.tasks.problem_seed if cfg.tasks.problem_seed is not None else cfg.run.seed
@@ -340,7 +362,11 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
     ckpt = Checkpointer(run_dir, cfg.cluster.keep_checkpoints, cfg.cluster.async_checkpoint)
     try:
         pool = RewardPool(source, cfg.rewards.timeout_seconds, "answer_tag" in cfg.rewards.guards)
-        engine, trainer = make_backends(cfg, tokenizer)
+        # only a restart waits: until the workers have come up once, a wrong config must not wait
+        wait_s = cfg.cluster.restart_wait_seconds if started else 0
+        engine, trainer = await _start_backends(cfg, tokenizer, wait_s, len(restarts))
+        if started is not None:
+            started.append(True)
         if saved:
             trainer.load_state_dict(saved["trainer"])
             # after a restart, the checkpoint can be older than a rate set through the control API
@@ -497,15 +523,17 @@ def train(cfg, resume=None) -> Path:
     control = None
     nvml = NvmlSampler(run_dir / "gpu.jsonl")
     nvml.start(elapsed)
-    restarts = []
+    restarts, started = [], []
     try:
         control = Control(cfg, run_dir) if cfg.control.enabled else None
         while True:
             try:
-                out = asyncio.run(_train(cfg, run_dir, t_start, saved, log, control))
+                out = asyncio.run(_train(cfg, run_dir, t_start, saved, log, control,
+                                         restarts, started))
                 break
             except WorkerLost as e:
-                if len(restarts) >= cfg.cluster.max_restarts:
+                # gave_up: the last try of a wait, already counted in this restart
+                if getattr(e, "gave_up", False) or len(restarts) >= cfg.cluster.max_restarts:
                     raise
                 saved = load_checkpoint(run_dir)
                 at = saved["step"] if saved else 0

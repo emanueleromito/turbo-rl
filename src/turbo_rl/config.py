@@ -249,6 +249,8 @@ class ClusterConfig(_Model):
     async_checkpoint: bool = False  # copy the state to the CPU, write it in a thread
     # relaunch the workers and resume from the last checkpoint when one is lost, this many times
     max_restarts: int = 0
+    # after a lost worker, keep trying to start the workers for this many seconds; 0 = one try
+    restart_wait_seconds: float = Field(0, ge=0)
 
 
 class ControlConfig(_Model):

@@ -17,6 +17,7 @@ cluster:
   checkpoint_every_steps: 25
   keep_checkpoints: 2         # if the newest file is damaged, the one before is used
   max_restarts: 2             # restart lost workers and resume, up to 2 times
+  restart_wait_seconds: 1800  # keep trying for 30 minutes if a machine is still away
 ```
 
 If the whole machine can disappear, put `run.output_dir` on a disk that survives it. If saving takes
@@ -42,6 +43,14 @@ long, `cluster.async_checkpoint: true` writes the file in the background.
 - **Restarts.** All workers are started again, not only the lost one. Each restart is listed in
   `summary.json` under `restarts`. If there is no checkpoint yet, the run begins again from step 0
   with new logs.
+- **Waiting for a machine.** By default the workers are started once after a loss, and a failed
+  start ends the run. With `cluster.restart_wait_seconds` a failed start is tried again, 10 seconds
+  later, until that time is over; then the run ends with the last error. Each failed try prints a
+  warning. The time is checked between tries, and one try can wait up to 600 seconds for the
+  workers, so the run can end later than the value says. All tries count as one restart. Until the
+  workers have come up once, a failed start is not waited for, so a wrong config fails without this
+  delay (a worker process that exits during startup still counts as lost, for `max_restarts`).
+  Control commands sent during the wait apply only after the run goes on.
 - **W&B, MLflow and TensorBoard** get each step and each eval step once: what was sent first is
   kept, and the repeated steps are not sent again. In carry-over mode the repeated steps can differ
   from the first ones, so `steps.jsonl` and `eval.jsonl` are the record.

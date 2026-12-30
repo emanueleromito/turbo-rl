@@ -31,6 +31,7 @@ These are checked when the config loads (`config.py`):
 - `eval.every_steps`, `cluster.checkpoint_every_steps` and `rollout.temperature` must be above 0.
 - `rollout.group_size` must be >= 2, `rollout.prompts_per_step` >= 1, and `rollout.over_request`
   >= 1 when set.
+- `cluster.restart_wait_seconds` must be >= 0.
 - `loss.overlong_buffer` must be below `rollout.max_new_tokens`.
 
 These are checked when the run starts (`controller.check_implemented` and the components):
@@ -256,6 +257,7 @@ column is YAML `null` (Python `None`).
 | `cluster.keep_checkpoints` | `int` | `1` | newest files kept; 2 or more lets a resume skip a damaged one |
 | `cluster.async_checkpoint` | `bool` | `false` | copy the state to the CPU, write it in a thread |
 | `cluster.max_restarts` | `int` | `0` | times the workers are relaunched from the last checkpoint when one is lost |
+| `cluster.restart_wait_seconds` | `float` | `0` | after a lost worker, keep trying to start the workers for this many seconds; 0 = one try |
 
 ### control
 

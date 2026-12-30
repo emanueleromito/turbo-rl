@@ -552,6 +552,109 @@ def test_lost_worker_restarts_from_the_last_checkpoint(tmp_path, model_dir, monk
     assert isinstance(res.exception, WorkerLost)
 
 
+def _lose_at_step_2(monkeypatch, fails: int, error=RuntimeError):
+    """Lose a worker at step 2, then fail the next `fails` starts with `error`.
+    Returns the list of starts."""
+    from turbo_rl import controller
+    from turbo_rl.cluster.transport import WorkerLost
+
+    run_step, make_backends = controller.StrictScheduler.run_step, controller.make_backends
+    lost, starts = [], []
+
+    async def dies_once(self, step, rec):
+        if step == 2 and not lost:
+            lost.append(step)
+            raise WorkerLost("lost a worker: simulated")
+        return await run_step(self, step, rec)
+
+    def away(cfg, tokenizer):
+        starts.append(1)
+        if 1 < len(starts) <= 1 + fails:
+            raise error(f"no GPU found, start {len(starts)}")
+        return make_backends(cfg, tokenizer)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", dies_once)
+    monkeypatch.setattr(controller, "make_backends", away)
+    monkeypatch.setattr(controller, "RESTART_PAUSE_S", 0.01)
+    return starts
+
+
+@pytest.mark.parametrize("wait", [60, 0])
+def test_restart_waits_for_the_workers(tmp_path, model_dir, monkeypatch, wait):
+    path = _edit(_config(tmp_path, model_dir), "back", run={"steps": 3},
+                 cluster={"checkpoint_every_steps": 1, "max_restarts": 1,
+                          "restart_wait_seconds": wait})
+    starts = _lose_at_step_2(monkeypatch, fails=2)
+    with pytest.warns(UserWarning) as seen:
+        res = runner.invoke(app, ["train", str(path)])
+    failed = [str(w.message) for w in seen if "to start the workers again" in str(w.message)]
+    if not wait:  # one try
+        assert str(res.exception) == "no GPU found, start 2" and len(starts) == 2
+        assert not failed
+        return
+    assert res.exit_code == 0, res.exception
+    assert len(starts) == 4 and len(failed) == 2 and "no GPU found, start 3" in failed[1]
+    assert failed[0].startswith("restart 1: try 1 ")  # differs between restarts
+    run = tmp_path / "runs" / "back"
+    assert [s["step"] for s in _lines(run / "steps.jsonl")] == [1, 2, 3]
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert summary["restarts"] == [{"after_step": 1, "error": "lost a worker: simulated"}]
+
+
+@pytest.mark.parametrize("kind", ["RuntimeError", "WorkerLost"])
+def test_restart_gives_up_when_the_time_is_over(tmp_path, model_dir, monkeypatch, kind):
+    from turbo_rl.cluster.transport import WorkerLost
+
+    path = _edit(_config(tmp_path, model_dir), "gone", run={"steps": 3},
+                 cluster={"checkpoint_every_steps": 1, "max_restarts": 2,
+                          "restart_wait_seconds": 0.2})
+    error = WorkerLost if kind == "WorkerLost" else RuntimeError
+    starts = _lose_at_step_2(monkeypatch, fails=10_000, error=error)
+    with pytest.warns(UserWarning) as seen:
+        res = runner.invoke(app, ["train", str(path)])
+    assert len(starts) > 2
+    assert str(res.exception) == f"no GPU found, start {len(starts)}"
+    assert isinstance(res.exception, error)
+    said = [str(w.message) for w in seen]
+    assert any("to start the workers again" in m for m in said)
+    assert len([m for m in said if "; restart " in m]) == 1  # no second restart
+
+
+def test_first_start_is_not_retried(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    starts = []
+
+    def broken(cfg, tokenizer):
+        starts.append(1)
+        raise RuntimeError("wrong config")
+
+    monkeypatch.setattr(controller, "make_backends", broken)
+    path = _edit(_config(tmp_path, model_dir), "first",
+                 cluster={"max_restarts": 1, "restart_wait_seconds": 60})
+    res = runner.invoke(app, ["train", str(path)])
+    assert str(res.exception) == "wrong config" and len(starts) == 1
+
+
+def test_workers_that_never_came_up_are_not_waited_for(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+    from turbo_rl.cluster.transport import WorkerLost
+
+    starts = []
+
+    def exits(cfg, tokenizer):  # a worker process that exits during startup
+        starts.append(1)
+        raise WorkerLost("lost a worker: exited")
+
+    monkeypatch.setattr(controller, "make_backends", exits)
+    monkeypatch.setattr(controller, "RESTART_PAUSE_S", 0.01)
+    path = _edit(_config(tmp_path, model_dir), "never",
+                 cluster={"max_restarts": 1, "restart_wait_seconds": 60})
+    with pytest.warns(UserWarning, match="restart 1 of 1, from the start"):
+        res = runner.invoke(app, ["train", str(path)])
+    assert isinstance(res.exception, WorkerLost) and len(starts) == 2  # max_restarts, no wait
+
+
 @pytest.mark.parametrize("how", ["restart", "resume"])
 def test_tracker_gets_each_step_once(tmp_path, model_dir, monkeypatch, how):
     from turbo_rl import controller
