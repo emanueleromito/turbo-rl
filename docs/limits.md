@@ -19,6 +19,7 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`.
 - Ray (`cluster.launcher: ray`). It is tested with a fake module only, not with a real Ray cluster.
+- Kubernetes (`cluster.launcher: kubernetes`). No real cluster: `kubectl` is faked in the tests.
 - SkyPilot (`cluster.launcher: skypilot`, `examples/skypilot.yaml`). Only its environment
   variables are faked in the tests; the task has not been launched.
 - `turbo-rl worker --gpu all` on real GPUs. It is tested with a faked GPU count and workers on the

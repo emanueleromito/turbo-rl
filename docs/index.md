@@ -39,4 +39,4 @@ the GPU time goes.
 - **[Exact resume](guides/resume.md)** in strict mode, and automatic restart of lost workers.
 - [Pause, save, stop or change](guides/control.md) a run while it trains.
 - [Logs](guides/logging.md) to files, W&B, TensorBoard, MLflow and SwanLab.
-- [Several machines](guides/multi-machine.md) over SSH, Slurm, Ray, SkyPilot or your own launcher.
+- [Several machines](guides/multi-machine.md) over SSH, Slurm, Ray, Kubernetes, SkyPilot or your own launcher.

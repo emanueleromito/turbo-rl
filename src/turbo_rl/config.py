@@ -245,14 +245,18 @@ class LoggingConfig(_Model):
 
 class ClusterConfig(_Model):
     # external, skypilot: start no workers; they connect with the token in TURBO_RL_TOKEN
-    launcher: Literal["local", "ssh", "slurm", "ray", "external", "skypilot"] = "local"
+    # one line: scripts/gen_config_docs.py copies the type as written
+    launcher: Literal["local", "ssh", "slurm", "ray", "kubernetes", "external", "skypilot"] = "local"  # noqa: E501
     hosts_file: str | None = None
-    # external, ray, skypilot: how many workers, one per GPU; skypilot: null = the task's GPUs
+    # external, ray, kubernetes, skypilot: how many workers, one per GPU;
+    # skypilot: null = the task's GPUs
     workers: int | None = None
     controller_port: int = 5555
-    # ray: the host name or address of this machine that workers connect to;
+    # ray, kubernetes: the host name or address of this machine that workers connect to;
     # null = found automatically
     controller_address: str | None = None
+    # kubernetes: YAML file with a `kind: Pod`; its first container becomes the worker
+    pod_template: str | None = None
     checkpoint_every_steps: int = Field(50, gt=0)
     keep_checkpoints: int = 1  # newest files kept; 2 or more lets a resume skip a damaged one
     async_checkpoint: bool = False  # copy the state to the CPU, write it in a thread

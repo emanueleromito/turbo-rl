@@ -1,6 +1,6 @@
-"""Starts one worker per GPU (locally, over SSH, under Slurm or on a Ray cluster, or waits for
-workers that SkyPilot or another tool starts) and hides them behind the Engine and Trainer
-interfaces the controller uses on one GPU.
+"""Starts one worker per GPU (locally, over SSH, under Slurm, on a Ray cluster or as a Kubernetes
+Job, or waits for workers that SkyPilot or another tool starts) and hides them behind the Engine
+and Trainer interfaces the controller uses on one GPU.
 
 Workers on the controller's machine get the first ranks, and rank 0 writes the saved model. With
 `ssh` and `slurm` the controller machine must be one of the machines that run workers.
@@ -380,6 +380,17 @@ def skypilot_workers() -> int:
     return nodes * gpus
 
 
+def default_address() -> str:
+    """This machine's address on its default route, for workers that are not on it."""
+    try:
+        ip = local_ip("192.0.2.1")  # a documentation address: only the default route leads there
+    except OSError:
+        ip = ""
+    if not ip or ip.startswith(("127.", "0.")):
+        raise ValueError("no address of this machine found; set cluster.controller_address")
+    return ip
+
+
 def _start(cfg, workers: int | None):
     """(bind address, world size, function that starts the workers given port and token)."""
     c = cfg.cluster
@@ -426,6 +437,19 @@ def _start(cfg, workers: int | None):
             for i in range(c.workers):
                 ref = task.remote(f"{address}:{port}", os.getcwd(), token)
                 procs.add(f"ray task {i}", ray_launcher.RayTask(ref))
+
+        return f"*:{c.controller_port}", c.workers, start
+    if c.launcher == "kubernetes":
+        from turbo_rl.cluster import kubernetes
+
+        template = kubernetes.check_kubernetes(cfg)
+        address = c.controller_address or default_address()
+
+        def start(procs, port, token):
+            items = kubernetes.manifests(template, kubernetes.job_name(cfg.run.name), c.workers,
+                                         f"{address}:{port}", token)
+            job = kubernetes.KubernetesJob(items)
+            procs.add(f"kubernetes job {job.name}", job)
 
         return f"*:{c.controller_port}", c.workers, start
     nodes = subprocess.run(["scontrol", "show", "hostnames", os.environ["SLURM_JOB_NODELIST"]],

@@ -76,6 +76,10 @@ def check_implemented(cfg) -> None:
         from turbo_rl.cluster.ray_launcher import check_ray
 
         check_ray(cfg)
+    if cfg.cluster.launcher == "kubernetes":
+        from turbo_rl.cluster.kubernetes import check_kubernetes
+
+        check_kubernetes(cfg)
     if cfg.mode == "carryover" and not (cfg.model.lora.enabled or cfg.train.carryover_drain):
         raise ValueError("mode carryover needs model.lora.enabled or train.carryover_drain: "
                          "running answers finish on the weights they started with")
