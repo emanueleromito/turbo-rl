@@ -80,7 +80,8 @@ is left is rounding in the two forward passes, which code cannot remove.
   prompts are generated again, so the run can differ from one that never stopped. Strict mode
   resumes exactly.
 - The control API changes keys from the next step on. Only `train.learning_rate` is kept in the
-  checkpoint. Setting `run.steps` to a step already passed ends the run after the current step,
+  checkpoint. After an automatic restart the changes stay in effect, also for the repeated steps
+  that first ran before the change. Setting `run.steps` to a step already passed ends the run after the current step,
   without the final evaluation.
 
 ## Measurement

@@ -336,6 +336,9 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
         engine, trainer = make_backends(cfg, tokenizer)
         if saved:
             trainer.load_state_dict(saved["trainer"])
+            # after a restart, the checkpoint can be older than a rate set through the control API
+            if control and "train.learning_rate" in control.overrides:
+                trainer.set_learning_rate(control.overrides["train.learning_rate"])
             engine.load_weights(trainer.version, trainer.weights())
         start_gap = await agreement_check(cfg, engine, trainer, iter(make_sampler()))
         startup_s = time.monotonic() - t_start - (saved["elapsed_s"] if saved else 0)

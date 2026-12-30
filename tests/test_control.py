@@ -131,6 +131,33 @@ def test_stop_then_resume_equals_uninterrupted(tmp_path, model_dir, monkeypatch)
     assert _lines(runs / "whole" / "eval.jsonl") == _lines(runs / "cut" / "eval.jsonl")
 
 
+def test_set_learning_rate_is_kept_across_a_restart(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+    from turbo_rl.cluster.transport import WorkerLost
+
+    monkeypatch.setenv("TURBO_RL_TOKEN", TOKEN)
+    path = _edit(_config(tmp_path, model_dir), "lost", run={"steps": 4, "save_final": False},
+                 cluster={"checkpoint_every_steps": 2, "max_restarts": 1},
+                 control={"enabled": True})
+    run = tmp_path / "runs" / "lost"
+    run_step, lost = controller.StrictScheduler.run_step, []
+
+    async def set_then_die(self, step, rec):
+        if step == 3 and not lost:  # after the checkpoint of step 2; acts after step 3
+            assert request(run, "set", {"train.learning_rate": 5e-4})[0] == 200
+        if step == 4 and not lost:  # before the next checkpoint
+            lost.append(step)
+            raise WorkerLost("lost a worker: simulated")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", set_then_die)
+    with pytest.warns(UserWarning, match="restart 1 of 1, from step 2"):
+        assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    steps = _lines(run / "steps.jsonl")
+    assert [s["step"] for s in steps] == [1, 2, 3, 4]
+    assert [s["lr"] for s in steps[2:]] == pytest.approx([5e-4] * 2)  # both run after the restart
+
+
 def test_pause_set_and_resume_during_a_run(tmp_path, model_dir, monkeypatch):
     from turbo_rl import controller
 
