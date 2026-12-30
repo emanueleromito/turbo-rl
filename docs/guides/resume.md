@@ -46,8 +46,26 @@ cluster:
   yourself or change `run.name`. This check lists the folder, it does not test writing.
 - **Access.** `s3fs` and `gcsfs` find the credentials the way they usually do; keep them out of the
   config. Anyone who can read the bucket can read the run.
-- **Resume.** turbo-rl does not read from the bucket. Copy `<checkpoint_url>/<run.name>/` into a run
-  directory of the same name, for example `runs/my_run/`, and use `--resume runs/my_run`.
+- **Resume.** With `checkpoint_url` in the config, `--resume` also looks in the bucket, see below.
+
+### On a new machine
+
+Install turbo-rl and the storage package, set up the credentials, and use the same config file. The
+last part of the `--resume` path must be the run's `run.name`; the directory does not have to exist:
+
+```bash
+turbo-rl train my_run.yaml --resume runs/my_run
+```
+
+- **What is downloaded.** If `<checkpoint_url>/my_run/` has a checkpoint with a higher step than the
+  newest one in the run directory, or the directory has none, all such checkpoints and the record
+  files are downloaded; the record files replace the local ones. Otherwise nothing is downloaded.
+  The steps are compared by file name, before any file is read.
+- **Errors.** If the bucket cannot be read, the resume stops with the error, even when the run
+  directory has a checkpoint. To use the local files only, remove `checkpoint_url` from the config.
+- **What is missing.** `gpu.jsonl` and `events.jsonl` from before the checkpoint are not in the
+  bucket, so the NVML figures in `summary.json` cover only the time after it.
+- **Restarts** after a lost worker, inside a running process, use the local files.
 
 ## In detail
 

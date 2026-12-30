@@ -17,9 +17,9 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`.
 - Waiting for a real machine that went away (`cluster.restart_wait_seconds`).
-- Copying checkpoints to a real S3 or GCS bucket (`cluster.checkpoint_url`). The tests use fsspec's
-  `memory://` filesystem, so neither `s3fs` nor `gcsfs` has been run, and upload time is not
-  measured.
+- Copying checkpoints to a real S3 or GCS bucket and resuming from it (`cluster.checkpoint_url`).
+  The tests use fsspec's `memory://` filesystem, so neither `s3fs` nor `gcsfs` has been run, and
+  upload and download time are not measured.
 
 ## Speed
 
@@ -86,8 +86,6 @@ is left is rounding in the two forward passes, which code cannot remove.
   cannot take a replacement, and the vLLM engine lives in the same process and uses that group. A
   replacement has to load the model from the start anyway and the others would wait for it, so all
   of them are started again.
-- A resume does not read from `cluster.checkpoint_url`: copy the files back to a run directory by
-  hand first.
 - A carry-over run does not resume exactly. Answers still being written or scored at the save are
   lost, and their prompts are generated again from the first token, with a new seed and the weights
   of the checkpoint. Which groups finish first depends on timing, so a carry-over run is not

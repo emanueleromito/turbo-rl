@@ -511,15 +511,20 @@ def _fresh_files(run_dir: Path) -> None:
 
 def train(cfg, resume=None) -> Path:
     """Run training; write steps.jsonl, gpu.jsonl, eval.jsonl, summary.json under the run dir.
-    `resume` is a run dir: training goes on there from its last checkpoint."""
+    `resume` is a run dir: training goes on there from its last checkpoint. With
+    `cluster.checkpoint_url`, a later checkpoint there is downloaded first."""
     check_implemented(cfg)
     saved, elapsed = None, 0.0
     if resume is not None:
+        resume = Path(resume).resolve()
+        cfg.run.output_dir, cfg.run.name = str(resume.parent), resume.name
+        remote = make_remote(cfg)
+        if remote:  # its errors are raised: an older local state must not be used in silence
+            remote.fetch(resume)
         saved = load_checkpoint(resume)
         if saved is None:
             raise FileNotFoundError(f"no checkpoint under {resume}")
-        resume, elapsed = Path(resume).resolve(), saved["elapsed_s"]
-        cfg.run.output_dir, cfg.run.name = str(resume.parent), resume.name
+        elapsed = saved["elapsed_s"]
     t_start = time.monotonic() - elapsed  # wall clock includes the time before the checkpoint
     run_dir = Path(cfg.run.output_dir) / cfg.run.name
     remote = make_remote(cfg)  # after a resume has set run.name

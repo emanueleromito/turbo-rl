@@ -1,13 +1,14 @@
 """Checkpoint copies under `cluster.checkpoint_url`, on fsspec's memory:// filesystem."""
 
+import shutil
 import sys
 import uuid
 
 import fsspec
 import pytest
 
-from test_controller import _config, _edit
-from turbo_rl.cluster.checkpoint import Checkpointer
+from test_controller import _config, _edit, _lines
+from turbo_rl.cluster.checkpoint import Checkpointer, load_checkpoint, save_checkpoint
 from turbo_rl.cluster.remote import RECORDS, RemoteRun
 from turbo_rl.config import Config, load_config
 from turbo_rl.controller import check_implemented, train
@@ -77,6 +78,95 @@ def test_newer_and_other_files_are_left(tmp_path, url):
         remote.upload(tmp_path, path)
     assert remote.steps() == [4, 5]  # as on disk, an upload drops only older checkpoints
     assert "checkpoints/notes.pt" in _remote_files(url, "run")
+
+
+def test_resume_on_an_empty_disk(tmp_path, model_dir, url, monkeypatch):
+    from turbo_rl import controller
+
+    base = _config(tmp_path, model_dir)
+    keys = {"run": {"steps": 5},
+            "cluster": {"checkpoint_url": url, "checkpoint_every_steps": 2}}
+
+    def score(pool, guards, group):  # the tiny model never earns a real reward
+        for r in group:
+            r.reward = float(r.token_ids[0] % 2)
+
+    monkeypatch.setattr(controller, "score_group", score)
+    whole = train(load_config(_edit(base, "whole", **keys)))
+    cut = _edit(base, "cut", **keys)
+    run = tmp_path / "runs" / "cut"
+    run_step = controller.StrictScheduler.run_step
+
+    async def killed(self, step, rec):
+        if step == 4:
+            raise RuntimeError("killed")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", killed)
+    with pytest.raises(RuntimeError, match="killed"):
+        train(load_config(cut))
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", run_step)
+    shutil.rmtree(run)
+    assert train(load_config(cut), resume=run) == run.resolve()
+
+    after, full = _lines(run / "steps.jsonl"), _lines(whole / "steps.jsonl")
+    assert [s["step"] for s in after] == [1, 2, 3, 4, 5]
+    same = ("prompts", "reward_mean", "loss", "weight_version")
+    assert [[s[k] for k in same] for s in after] == [[s[k] for k in same] for s in full]
+    assert _lines(run / "eval.jsonl") == _lines(whole / "eval.jsonl")
+
+
+def test_fetch_keeps_a_local_run_that_is_as_new(tmp_path, url, monkeypatch):
+    remote = RemoteRun(url, "run")
+    source = tmp_path / "step_00000003.pt"
+    source.write_bytes(b"remote")
+    (tmp_path / "steps.jsonl").write_text("remote", encoding="utf-8")
+    remote.upload(tmp_path, source)
+
+    def fail(*a, **k):
+        raise AssertionError("downloaded")
+
+    monkeypatch.setattr(remote.fs, "get_file", fail)
+    for step in (3, 5):
+        run = tmp_path / f"local{step}"
+        (run / "checkpoints").mkdir(parents=True)
+        (run / "checkpoints" / f"step_{step:08d}.pt").write_bytes(b"local")
+        (run / "steps.jsonl").write_text("local", encoding="utf-8")
+        remote.fetch(run)
+        assert (run / "steps.jsonl").read_text(encoding="utf-8") == "local"
+        assert [p.read_bytes() for p in (run / "checkpoints").iterdir()] == [b"local"]
+
+
+def test_fetch_gets_the_newer_files_for_a_damaged_newest_one(tmp_path, url):
+    remote = RemoteRun(url, "run", keep=2)
+    (tmp_path / "steps.jsonl").write_text("remote", encoding="utf-8")
+    for step in (1, 2):
+        source = save_checkpoint(tmp_path / "source", step, {"step": step}, keep=2)
+        remote.upload(tmp_path, source)
+    remote.fs.pipe_file(f"{remote.path}/checkpoints/step_00000002.pt", b"damaged")
+    run = tmp_path / "new"
+    run.mkdir()
+    (run / "steps.jsonl").write_text("local", encoding="utf-8")
+    remote.fetch(run)
+    assert (run / "steps.jsonl").read_text(encoding="utf-8") == "remote"
+    assert sorted(p.name for p in (run / "checkpoints").iterdir()) == [
+        "step_00000001.pt", "step_00000002.pt"]
+    with pytest.warns(UserWarning, match="skipping checkpoint step_00000002.pt"):
+        assert load_checkpoint(run) == {"step": 1}
+
+
+def test_resume_without_a_checkpoint_or_a_reachable_copy(tmp_path, url, monkeypatch):
+    cfg = Config(cluster={"checkpoint_url": url})
+    with pytest.raises(FileNotFoundError, match="no checkpoint under"):
+        train(cfg, resume=tmp_path / "none")
+
+    def fail(self):
+        raise OSError("no network")
+
+    monkeypatch.setattr(RemoteRun, "steps", fail)
+    save_checkpoint(tmp_path / "old", 1, {"step": 1, "elapsed_s": 0.0})
+    with pytest.raises(OSError, match="no network"):  # the older local state is not used
+        train(cfg, resume=tmp_path / "old")
 
 
 @pytest.mark.parametrize("scheme, package", [("s3", "s3fs"), ("gs", "gcsfs")])

@@ -13,7 +13,7 @@ Run a training on every visible GPU.
 | Argument | Meaning |
 |---|---|
 | `CONFIG` | The YAML file ([keys](config.md)) |
-| `--resume RUN_DIR` | Go on from the newest good checkpoint in this run directory. The run's name and output directory come from it |
+| `--resume RUN_DIR` | Go on from the newest good checkpoint in this run directory. The run's name and output directory come from it. With `cluster.checkpoint_url`, later checkpoints there are [downloaded first](../guides/resume.md#on-a-new-machine), and the directory does not have to exist |
 
 Prints the run directory when it is done.
 

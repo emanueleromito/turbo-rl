@@ -74,7 +74,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | Refill (DAPO dynamic sampling) and a pass-rate curriculum | [Choosing the problems](guides/prompts.md) |
 | Exact resume in strict mode, background checkpoints, worker restarts | [Checkpoints and restarts](guides/resume.md) |
 | Carry-over checkpoints that keep the buffered answers | [Checkpoints and restarts](guides/resume.md) |
-| A copy of each checkpoint on S3 or GCS | [Checkpoints and restarts](guides/resume.md#a-copy-on-s3-or-gcs) |
+| A copy of each checkpoint on S3 or GCS, and resume from it on a new machine | [Checkpoints and restarts](guides/resume.md#a-copy-on-s3-or-gcs) |
 | Live control API | [Change a run while it trains](guides/control.md) |
 | W&B, TensorBoard and MLflow logging | [Follow a run](guides/logging.md) |
 | Sample of training and eval answers with their rewards | [Run files](reference/files.md#samplesjsonl) |

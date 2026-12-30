@@ -2,11 +2,13 @@
 
 Files go to `<url>/<run.name>/` through fsspec: the record files a resume needs, then the
 checkpoint. s3:// needs the s3fs package and gs:// needs gcsfs; those packages find the
-credentials. The files under the run dir stay as they are.
+credentials. An upload leaves the files under the run dir as they are; `--resume` downloads them
+when the copy there has a later checkpoint.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -46,6 +48,32 @@ class RemoteRun:
             return []
         found = (_CHECKPOINT.fullmatch(n.rsplit("/", 1)[-1]) for n in names)
         return sorted(int(m.group(1)) for m in found if m)
+
+    def fetch(self, run_dir) -> None:
+        """If there are checkpoints there with a higher step than the newest one under `run_dir`
+        (or it has none), download all of them and the record files. Else change nothing."""
+        run_dir = Path(run_dir)
+        local = (_CHECKPOINT.fullmatch(p.name) for p in (run_dir / "checkpoints").glob("*.pt"))
+        newest = max((int(m.group(1)) for m in local if m), default=-1)
+        newer = [s for s in self.steps() if s > newest]
+        if not newer:
+            return
+        (run_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
+        # records first: if this stops half way, the next fetch still sees a higher step there
+        for name in RECORDS:
+            try:
+                self._download(f"{self.path}/{name}", run_dir / name)
+            except FileNotFoundError:  # not every run writes every record file
+                pass
+        for step in newer:  # all of them: a damaged file falls back to the one before
+            name = f"step_{step:08d}.pt"
+            self._download(f"{self.path}/checkpoints/{name}", run_dir / "checkpoints" / name)
+
+    def _download(self, source: str, path: Path) -> None:
+        """Write the file under a temporary name, then rename it, so `path` is never half."""
+        tmp = path.with_name(f"{path.name}.tmp")
+        self.fs.get_file(source, str(tmp))
+        os.replace(tmp, path)
 
     def upload(self, run_dir, path: Path) -> None:
         """Copy the record files, then the checkpoint `path`, then drop older checkpoints."""
