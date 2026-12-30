@@ -240,6 +240,7 @@ class LoggingConfig(_Model):
     sample_groups: int = Field(0, ge=0)
     # the same for the first this many problems per task and language of each evaluation
     sample_eval_problems: int = Field(0, ge=0)
+    sample_tokens: bool = False  # samples.jsonl also gets each answer's tokens and log-probs
 
 
 class ClusterConfig(_Model):

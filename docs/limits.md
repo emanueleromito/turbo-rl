@@ -14,6 +14,8 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - Saving a QLoRA adapter from real 4-bit weights, and `turbo-rl eval` on it. The CPU tests stand in
   float weights for the 4-bit base and use the `hf` engine.
 - Resuming a carry-over run with its saved answers on the vLLM engine.
+- The temperature behind vLLM's log-probs of greedy (evaluation) answers, as written with
+  `logging.sample_tokens`.
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`.
 - Waiting for a real machine that went away (`cluster.restart_wait_seconds`).

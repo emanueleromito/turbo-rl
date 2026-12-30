@@ -249,6 +249,7 @@ column is YAML `null` (Python `None`).
 | `logging.gpu_peak_tflops` | `float \| None` | `null` | one GPU's dense peak TFLOP/s for model.dtype; adds `mfu` to summary.json |
 | `logging.sample_groups` | `int` | `0` | answers of the first this many trained groups of each step go to samples.jsonl; 0 = off |
 | `logging.sample_eval_problems` | `int` | `0` | the same for the first this many problems per task and language of each evaluation |
+| `logging.sample_tokens` | `bool` | `false` | samples.jsonl also gets each answer's tokens and log-probs |
 
 ### cluster
 

@@ -9,7 +9,9 @@ tail -f runs/my_run/steps.jsonl
 
 To read the answers themselves, for example to find out why a score is 0, set
 `logging.sample_groups` (training) or `logging.sample_eval_problems` (evaluation). The answers and
-their rewards go to [`samples.jsonl`](../reference/files.md#samplesjsonl).
+their rewards go to [`samples.jsonl`](../reference/files.md#samplesjsonl). With
+`logging.sample_tokens: true`, each line also has the tokens of the answer and their log-probs, to
+see where the model was unsure, where a repetition starts or where an answer was cut.
 
 For curves without a tracker, write them to one HTML file and open it in a browser:
 

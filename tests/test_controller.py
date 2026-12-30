@@ -508,9 +508,38 @@ def test_samples_rewards_match_the_step_record(tmp_path, model_dir, monkeypatch)
     run = tmp_path / "runs" / "r"
     rows = _lines(run / "samples.jsonl")
     assert all(r["split"] is None and r["reward"] == r["task_reward"] + 0.5 for r in rows)
+    # without logging.sample_tokens, a line has these fields and no others
+    assert all(set(r) == {"step", "split", "task", "seed", "language", "text", "task_reward",
+                          "reward", "tokens", "finish_reason", "weight_version"} for r in rows)
     for s in _lines(run / "steps.jsonl"):
         rewards = [r["reward"] for r in rows if r["step"] == s["step"]]
         assert len(rewards) == 8 and sum(rewards) / 8 == pytest.approx(s["reward_mean"])
+
+
+def test_sample_tokens(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+    from turbo_rl import eval as evaluation
+
+    record, rollouts = evaluation.sample_record, []
+
+    def keep(step, split, r, *args):
+        rollouts.append(r)
+        return record(step, split, r, *args)
+
+    monkeypatch.setattr(controller, "sample_record", keep)  # training answers
+    monkeypatch.setattr(evaluation, "sample_record", keep)  # evaluation answers
+    path = _edit(_config(tmp_path, model_dir), "t", run={"steps": 2, "save_final": False},
+                 logging={"sample_groups": 1, "sample_eval_problems": 1, "sample_tokens": True})
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+
+    rows = _lines(tmp_path / "runs" / "t" / "samples.jsonl")
+    tokenizer = controller.load_tokenizer(load_config(path))
+    assert {r["split"] is None for r in rows} == {True, False}
+    # the file has the lines in the order they were made
+    for row, r in zip(rows, rollouts, strict=True):
+        assert len(row["token_texts"]) == len(row["logprobs"]) == row["tokens"] == len(r.token_ids)
+        assert row["token_texts"] == [tokenizer.decode([i]) for i in r.token_ids]
+        assert row["logprobs"] == pytest.approx(r.logprobs, abs=5e-5)
 
 
 def test_agreement_check_stops_run(tmp_path, model_dir):

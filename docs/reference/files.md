@@ -100,6 +100,19 @@ answer texts, so it grows with N and the number of steps.
 | `tokens` | Answer length in tokens |
 | `finish_reason` | `stop`, `length` (token limit) or `cancelled` |
 | `weight_version` | The weights that generated the answer |
+| `token_texts` | Only with `logging.sample_tokens`: the text of each sampled token |
+| `logprobs` | Only with `logging.sample_tokens`: the log-prob of each token, rounded to 4 decimals |
+
+`logging.sample_tokens: true` adds the last two fields to training and evaluation lines. Both lists
+have `tokens` entries. Each token is decoded on its own, with special tokens kept, so an end token
+is visible. A character split over several tokens shows as replacement characters.
+
+The log-probs are the engine's values, not the trainer's. On training lines they are taken at the
+sampling temperature (`rollout.temperature`). Evaluation answers are decoded greedily, and the
+temperature behind their log-probs depends on the engine: `hf` divides the logits by
+`rollout.temperature`; `vllm` is sent temperature 0, and whether its values are then divided by
+`rollout.temperature` is not measured. With a temperature other than 1.0, do not compare
+evaluation log-probs with training ones.
 
 ## summary.json
 

@@ -374,6 +374,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
     sets = eval_sets(cfg, source, tasks)
     guards = make_guards(cfg.rewards, cfg.rollout.max_new_tokens)
     tokenizer = load_tokenizer(cfg)
+    sample_tokenizer = tokenizer if cfg.logging.sample_tokens else None
     pool = engine = scheduler = None
     ckpt = Checkpointer(run_dir, cfg.cluster.keep_checkpoints, cfg.cluster.async_checkpoint,
                         remote)
@@ -435,7 +436,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             # between steps nothing loads new weights: the whole eval runs on this version
             samples = []
             rows = await evaluate(cfg, engine, pool, sets, step, scheduler.engine_version,
-                                  samples)
+                                  samples, sample_tokenizer)
             if samples:
                 _append(samples_path, samples)
             _append(eval_path, [{**r, "rerun": False} for r in rows])
@@ -458,7 +459,8 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             _append(steps_path, records[-1:])
             sampled = result.groups[:cfg.logging.sample_groups]
             if sampled:
-                _append(samples_path, [sample_record(step, None, r, r.score, r.reward)
+                _append(samples_path, [sample_record(step, None, r, r.score, r.reward,
+                                                     sample_tokenizer)
                                        for grp in sampled for r in grp])
             if log:
                 log.step(records[-1])
