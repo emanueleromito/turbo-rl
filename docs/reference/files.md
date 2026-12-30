@@ -4,8 +4,8 @@ A run writes to `<run.output_dir>/<run.name>/`. The `.jsonl` files have one JSON
 grow while the run goes on.
 
 A new run (without `--resume`) in a directory that was used before empties or deletes the earlier
-run's records, checkpoints, W&B and MLflow ids and `summary.json`. The earlier `final/` stays until
-the new run saves its own, which replaces the whole folder.
+run's records, checkpoints, W&B and MLflow ids, `logged_steps.json` and `summary.json`. The earlier
+`final/` stays until the new run saves its own, which replaces the whole folder.
 
 | File | Written |
 |---|---|
@@ -22,6 +22,7 @@ the new run saves its own, which replaces the whole folder.
 | [`control.jsonl`](#controljsonl) | For every control command that took effect |
 | `tensorboard/` | With `logging.tensorboard` |
 | `wandb_id.txt`, `mlflow_id.txt` | With W&B or MLflow: the id a resumed run continues |
+| `logged_steps.json` | With W&B, MLflow or TensorBoard: the last step and eval step sent to them, so a restarted or resumed run does not send them again |
 
 ## steps.jsonl
 

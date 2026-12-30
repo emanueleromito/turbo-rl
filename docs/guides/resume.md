@@ -42,6 +42,9 @@ long, `cluster.async_checkpoint: true` writes the file in the background.
 - **Restarts.** All workers are started again, not only the lost one. Each restart is listed in
   `summary.json` under `restarts`. If there is no checkpoint yet, the run begins again from step 0
   with new logs.
+- **W&B, MLflow and TensorBoard** get each step and each eval step once: what was sent first is
+  kept, and the repeated steps are not sent again. In carry-over mode the repeated steps can differ
+  from the first ones, so `steps.jsonl` and `eval.jsonl` are the record.
 - **The final model** goes to `final/` when `run.save_final` is true, unless the run was ended with
   `turbo-rl ctl ... stop`.
 

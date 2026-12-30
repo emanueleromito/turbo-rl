@@ -1,6 +1,7 @@
 """TensorBoard and MLflow loggers against fake modules."""
 
 import importlib.machinery
+import json
 import sys
 import types
 
@@ -111,6 +112,35 @@ def test_mlflow_new_run_then_resume(tmp_path, monkeypatch):
 def test_mlflow_name():
     assert mlflow_name("eval/held_out") == "eval/held_out"
     assert mlflow_name("eval/bench:x@y") == "eval/bench_x_y"
+
+
+def test_multi_logger_sends_each_step_once(tmp_path):
+    sent = []
+
+    class Fake:
+        def step(self, record):
+            sent.append(("step", record["step"]))
+
+        def eval(self, step, means):
+            sent.append(("eval", step))
+
+    def send(log, *steps):
+        sent.clear()
+        for n in steps:
+            if n:
+                log.step({"step": n})
+            log.eval(n, {})
+        return list(sent)
+
+    path = tmp_path / "new" / "logged_steps.json"
+    both = [("eval", 0), ("step", 1), ("eval", 1)]
+    assert send(MultiLogger([Fake()], path), 0, 1, 1, 0) == both
+    assert json.loads(path.read_text(encoding="utf-8")) == {"step": 1, "eval": 1}
+    assert send(MultiLogger([Fake()], path), 0, 1, 2) == [("step", 2), ("eval", 2)]
+    for bad in ("{", "[]", '{"step": 9}', '{"step": null, "eval": 9}'):
+        path.write_text(bad, encoding="utf-8")
+        assert send(MultiLogger([Fake()], path), 0, 1) == both
+    assert send(MultiLogger([Fake()]), 0, 1, 1) == both  # in memory only
 
 
 def test_multi_logger_finishes_all_then_raises():

@@ -552,6 +552,54 @@ def test_lost_worker_restarts_from_the_last_checkpoint(tmp_path, model_dir, monk
     assert isinstance(res.exception, WorkerLost)
 
 
+@pytest.mark.parametrize("how", ["restart", "resume"])
+def test_tracker_gets_each_step_once(tmp_path, model_dir, monkeypatch, how):
+    from turbo_rl import controller
+    from turbo_rl.cluster.transport import WorkerLost
+
+    calls = []
+    fake = types.ModuleType("wandb")
+    fake.__spec__ = importlib.machinery.ModuleSpec("wandb", None)
+    fake.init = lambda **kw: _FakeRun(calls, **kw)
+    monkeypatch.setitem(sys.modules, "wandb", fake)
+    path = _edit(_config(tmp_path, model_dir), "once", run={"steps": 5, "save_final": False},
+                 cluster={"checkpoint_every_steps": 2, "max_restarts": int(how == "restart")},
+                 eval={"every_steps": 1},  # so step 3 and its eval both run twice
+                 logging={"wandb": True, "wandb_mode": "offline"})
+    run = tmp_path / "runs" / "once"
+    run_step, lost = controller.StrictScheduler.run_step, []
+
+    async def dies_once(self, step, rec):
+        if step == 4 and not lost:
+            lost.append(step)
+            raise WorkerLost("lost a worker: simulated")
+        return await run_step(self, step, rec)
+
+    def sent(prefix):
+        return [c[1] for c in calls if c[0] == "log" and any(k.startswith(prefix) for k in c[2])]
+
+    def check():
+        assert sent("reward_mean") == [1, 2, 3, 4, 5]
+        assert [s["step"] for s in _lines(run / "steps.jsonl")] == [1, 2, 3, 4, 5]
+        evals = sorted({r["step"] for r in _lines(run / "eval.jsonl")})
+        assert sent("eval/") == evals
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", dies_once)
+    if how == "restart":
+        with pytest.warns(UserWarning, match="restart 1 of 1, from step 2"):
+            res = runner.invoke(app, ["train", str(path)], catch_exceptions=False)
+    else:
+        assert isinstance(runner.invoke(app, ["train", str(path)]).exception, WorkerLost)
+        res = runner.invoke(app, ["train", str(path), "--resume", str(run)],
+                            catch_exceptions=False)
+    assert res.exit_code == 0
+    check()
+
+    calls.clear()  # a new run in the same directory sends from step 1 again
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    check()
+
+
 def test_eval_at_start_and_weight_versions(tmp_path, model_dir):
     path = _edit(_config(tmp_path, model_dir), "start", run={"steps": 2, "save_final": False},
                  eval={"at_start": True})

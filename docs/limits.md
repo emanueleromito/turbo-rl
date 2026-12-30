@@ -77,7 +77,7 @@ is left is rounding in the two forward passes, which code cannot remove.
 - A lost worker stops the run. With `cluster.max_restarts` (0 by default) the controller restarts
   all workers, not only the lost one, and resumes from the last checkpoint, so the steps since
   then are trained again. It does not wait for a machine to come back: on `ssh` or `slurm` the
-  same hosts must still be reachable. A W&B run receives the repeated steps twice.
+  same hosts must still be reachable.
 - Checkpoints are stored on the run dir's disk only; S3 or GCS is not built.
 - A carry-over run does not resume exactly. Answers still being written or scored at the save are
   lost, and their prompts are generated again from the first token, with a new seed and the weights
