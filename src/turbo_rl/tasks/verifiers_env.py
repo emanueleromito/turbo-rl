@@ -171,6 +171,8 @@ _PREPARED: dict[str, tuple] = {}  # per process, by config
 class VerifiersSource:
     """`tasks.source: verifiers`."""
 
+    takes_truncated = True  # the reward pool also passes whether the reply was cut off
+
     def __init__(self, config) -> None:
         if not config.env:
             raise ValueError("tasks.source verifiers needs tasks.verifiers.env")
@@ -241,8 +243,9 @@ class VerifiersSource:
         system, user = _system_user(self.config.env, self._row(task, seed)["prompt"])
         return Problem(task, seed, language, difficulty, user, system)
 
-    def state(self, problem: Problem, answer: str):
-        """A vf.State for `answer`, built as Environment.init_state builds it from the row."""
+    def state(self, problem: Problem, answer: str, truncated: bool = False):
+        """A vf.State for `answer`, built as Environment.init_state builds it from the row.
+        `truncated`: the reply hit the token limit (`state["is_truncated"]`)."""
         vf = _vf()
         from verifiers.types import flatten_task_input
         from verifiers.utils.message_utils import normalize_messages
@@ -256,12 +259,12 @@ class VerifiersSource:
         st["prompt"] = normalize_messages(row["prompt"], field_name="input.prompt")
         st["completion"] = normalize_messages([{"role": "assistant", "content": answer}],
                                               field_name="completion")
-        st.update(is_completed=True, is_truncated=False, stop_condition=None, error=None,
+        st.update(is_completed=True, is_truncated=truncated, stop_condition=None, error=None,
                   trajectory=[], reward=None, advantage=None, metrics=None,
                   tool_defs=[], sampling_args=None)
         return st
 
-    def score(self, problem: Problem, answer: str) -> float:
-        st = self.state(problem, answer)
+    def score(self, problem: Problem, answer: str, truncated: bool = False) -> float:
+        st = self.state(problem, answer, truncated)
         _run(self.env.rubric.score_rollout(st))
         return float(st["reward"] or 0.0)

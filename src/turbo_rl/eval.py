@@ -57,8 +57,8 @@ async def evaluate(cfg, engine, pool, sets, step: int, version: int | None = Non
             jobs.append(engine.generate(p, 1, gid, 0, greedy=True, max_new_tokens=max_new))
             gid -= 1
         answers = [g[0] for g in await asyncio.gather(*jobs)]
-        texts = [a.text for a in answers]
-        scores = await asyncio.to_thread(pool.score, list(zip(problems, texts)), source)
+        items = [(p, a.text, a.finish_reason == "length") for p, a in zip(problems, answers)]
+        scores = await asyncio.to_thread(pool.score, items, source)
         cells = defaultdict(list)
         for p, a, s in zip(problems, answers, scores):
             cell = cells[(p.task, p.language)]

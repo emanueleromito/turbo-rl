@@ -145,6 +145,63 @@ def test_reward_pool_workers(fake_vf, monkeypatch):
         pool.close()
 
 
+def test_env_told_when_reply_was_cut_off(fake_vf, monkeypatch):
+    from turbo_rl.rewards.pool import RewardPool
+
+    monkeypatch.setenv("PYTHONPATH", FAKE)
+    src = source(zero_cut_off=True)
+    p = src.build("vf-fake-env", 4, "en", 0)
+    assert src.score(p, "9") == 1.0 and src.score(p, "9", True) == 0.0
+    pool = RewardPool(src, timeout_s=30, tag_only=False, workers=1)
+    try:
+        assert pool.score([(p, "9"), (p, "9", False), (p, "9", True)]) == [1.0, 1.0, 0.0]
+        assert (pool.timeouts, pool.errors) == (0, 0)
+    finally:
+        pool.close()
+
+
+def test_training_and_eval_pass_the_cut_off_flag():
+    import asyncio
+    from types import SimpleNamespace
+
+    from turbo_rl.engine.base import Rollout
+    from turbo_rl.eval import evaluate
+    from turbo_rl.rewards.pool import score_group
+    from turbo_rl.tasks.base import Problem
+
+    p = Problem("t", 0, "en", 0, "q")
+    group = [Rollout(p, 0, [1], [0.0], "a", 0, reason) for reason in ("stop", "length")]
+    seen = []
+
+    class RecordingPool:
+        def score(self, items, source=None):
+            seen.append([item[2] for item in items])
+            return [0.0] * len(items)
+
+    class Engine:
+        def __init__(self):
+            self.answers = iter(group)
+
+        async def generate(self, *args, **kwargs):
+            return [next(self.answers)]
+
+    score_group(RecordingPool(), [], group)
+    cfg = SimpleNamespace(eval=SimpleNamespace(max_new_tokens=1))
+    cfg.rollout = SimpleNamespace(max_new_tokens=1)
+    asyncio.run(evaluate(cfg, Engine(), RecordingPool(), [("train_tasks", None, [p, p])], 0))
+    assert seen == [[False, True], [False, True]]
+
+
+def test_source_without_takes_truncated():
+    from turbo_rl.rewards.pool import score_text
+
+    class TwoArguments:
+        def score(self, problem, answer):
+            return 1.0
+
+    assert score_text(TwoArguments(), None, "a", False, True) == 1.0
+
+
 def test_sampler_and_config(fake_vf):
     from turbo_rl.controller import make_source
 

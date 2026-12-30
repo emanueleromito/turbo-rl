@@ -18,10 +18,16 @@ from turbo_rl.rewards.guards import answer_text, apply_guards
 from turbo_rl.tasks.base import Problem
 
 
-def score_text(source, problem: Problem, text: str, tag_only: bool) -> float:
-    """Checker score of a reply; with `tag_only`, of the `<answer>` tag text (0 without a tag)."""
+def score_text(source, problem: Problem, text: str, tag_only: bool,
+               truncated: bool = False) -> float:
+    """Checker score of a reply; with `tag_only`, of the `<answer>` tag text (0 without a tag).
+    A source with `takes_truncated` is also told whether the reply hit the token limit."""
     answer = answer_text(text) if tag_only else text.strip()
-    return 0.0 if answer is None else float(source.score(problem, answer))
+    if answer is None:
+        return 0.0
+    if getattr(source, "takes_truncated", False):
+        return float(source.score(problem, answer, truncated))
+    return float(source.score(problem, answer))
 
 
 def _warm(source, ready) -> None:
@@ -73,13 +79,14 @@ class RewardPool:
             self._warned.add(what)
             warnings.warn(f"the task's {what} raised (shown once):\n{error}", RuntimeWarning)
 
-    def score(self, items: list[tuple[Problem, str]], source=None) -> list[float]:
-        """Scores in item order; `source` overrides the pool's (benchmarks in evaluation)."""
+    def score(self, items: list[tuple], source=None) -> list[float]:
+        """Scores in item order; `source` overrides the pool's (benchmarks in evaluation).
+        An item is (problem, text) or (problem, text, truncated); two mean not truncated."""
         with self._lock:
             return self._score(items, source or self.source)
 
     def _score(self, items, source) -> list[float]:
-        args = [(source, p, t, self.tag_only) for p, t in items]
+        args = [(source, p, t, self.tag_only, *cut) for p, t, *cut in items]
         jobs = [self._pool.apply_async(_work, (a,)) for a in args]
         out = []
         for i in range(len(jobs)):
@@ -111,7 +118,8 @@ def score_group(pool: RewardPool, guards: list, group: list) -> None:
     keep their reward. A stopped straggler has reward 0 and stays in the loss up to its last
     token; with the `drop_truncated` guard an answer that hit the token limit is not in the loss."""
     todo = [r for r in group if r.reward is None and r.finish_reason != "cancelled"]
-    for r, score in zip(todo, pool.score([(r.problem, r.text) for r in todo])):
+    items = [(r.problem, r.text, r.finish_reason == "length") for r in todo]
+    for r, score in zip(todo, pool.score(items)):
         r.score = score
         r.reward, r.in_loss = apply_guards(guards, r, score)
     for r in group:

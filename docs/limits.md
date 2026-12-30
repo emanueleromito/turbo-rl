@@ -97,4 +97,4 @@ is left is rounding in the two forward passes, which code cannot remove.
 - One prompt, one answer. Multi-turn tasks, tools and agents are not supported yet; the plan is in the
   [roadmap](roadmap.md#multi-turn-tasks).
 - verifiers envs: single-turn only. Tool, image, multi-turn and group-scored envs are refused.
-  `is_truncated` is always passed as False, so in eval a truncated reply can still score.
+  An env that ignores the `is_truncated` flag can still score a cut-off reply.
