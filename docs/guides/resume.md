@@ -23,6 +23,32 @@ cluster:
 If the whole machine can disappear, put `run.output_dir` on a disk that survives it. If saving takes
 long, `cluster.async_checkpoint: true` writes the file in the background.
 
+## A copy on S3 or GCS
+
+turbo-rl can also copy each checkpoint to a bucket. Install the package for your storage,
+`pip install s3fs` for `s3://` or `pip install gcsfs` for `gs://`, and add:
+
+```yaml
+cluster:
+  checkpoint_url: s3://my-bucket/runs  # or gs://my-bucket/runs
+  async_checkpoint: true               # upload in the background
+```
+
+- **What is copied.** After each checkpoint is written, to `<checkpoint_url>/<run.name>/`: the
+  files a resume needs (`config.yaml`, `steps.jsonl`, `eval.jsonl`, `samples.jsonl`,
+  `control.jsonl`, `logged_steps.json`, `wandb_id.txt`, `mlflow_id.txt`, those that exist), then the
+  checkpoint. `keep_checkpoints` applies there too. `gpu.jsonl`, `events.jsonl` and `final/` are not
+  copied, and the local files stay as they are.
+- **Time.** Without `async_checkpoint` each step that saves waits for the upload. With it, the
+  upload runs in the background, and the next checkpoint waits for it to end.
+- **Errors.** A failed upload prints a warning and the run goes on; the next checkpoint tries again.
+- **A used address.** A new run is refused if its folder already has checkpoints; delete them
+  yourself or change `run.name`. This check lists the folder, it does not test writing.
+- **Access.** `s3fs` and `gcsfs` find the credentials the way they usually do; keep them out of the
+  config. Anyone who can read the bucket can read the run.
+- **Resume.** turbo-rl does not read from the bucket. Copy `<checkpoint_url>/<run.name>/` into a run
+  directory of the same name, for example `runs/my_run/`, and use `--resume runs/my_run`.
+
 ## In detail
 
 - **What is saved.** Weights, optimizer and learning rate schedule, the position in the training

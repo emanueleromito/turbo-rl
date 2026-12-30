@@ -256,6 +256,7 @@ column is YAML `null` (Python `None`).
 | `cluster.checkpoint_every_steps` | `int` | `50` | write a checkpoint every this many steps |
 | `cluster.keep_checkpoints` | `int` | `1` | newest files kept; 2 or more lets a resume skip a damaged one |
 | `cluster.async_checkpoint` | `bool` | `false` | copy the state to the CPU, write it in a thread |
+| `cluster.checkpoint_url` | `str \| None` | `null` | also copy checkpoints under this address, for example s3://bucket/runs or gs://bucket/runs |
 | `cluster.max_restarts` | `int` | `0` | times the workers are relaunched from the last checkpoint when one is lost |
 | `cluster.restart_wait_seconds` | `float` | `0` | after a lost worker, keep trying to start the workers for this many seconds; 0 = one try |
 

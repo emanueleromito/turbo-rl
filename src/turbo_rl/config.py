@@ -247,6 +247,8 @@ class ClusterConfig(_Model):
     checkpoint_every_steps: int = Field(50, gt=0)
     keep_checkpoints: int = 1  # newest files kept; 2 or more lets a resume skip a damaged one
     async_checkpoint: bool = False  # copy the state to the CPU, write it in a thread
+    # also copy checkpoints under this address, for example s3://bucket/runs or gs://bucket/runs
+    checkpoint_url: str | None = None
     # relaunch the workers and resume from the last checkpoint when one is lost, this many times
     max_restarts: int = 0
     # after a lost worker, keep trying to start the workers for this many seconds; 0 = one try

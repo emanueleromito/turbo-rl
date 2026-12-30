@@ -17,3 +17,7 @@ Workers on several GPUs and machines, and checkpoints. See [Several GPUs and mac
 ## cluster.checkpoint
 
 ::: turbo_rl.cluster.checkpoint
+
+## cluster.remote
+
+::: turbo_rl.cluster.remote

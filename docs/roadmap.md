@@ -30,7 +30,9 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 
 **Bigger models and clusters**
 
-- Tensor-parallel inference and sharded training, for models that don't fit on one GPU.
+- Tensor-parallel inference and sharded training, for models that don't fit on one GPU. Sharded
+  checkpoints belong here: today every trainer rank holds the same full state and rank 0 saves it,
+  so there is nothing to split.
 - Separate generation and training GPUs as an option: prefill/decode split, a router, several
   engine replicas (prime-rl, verl, slime).
 - Mixture-of-experts models: expert and context parallelism, FP8, offloading, Megatron (prime-rl,
@@ -50,7 +52,6 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 
 **Operations**
 
-- Checkpoints on S3 or GCS, and sharded checkpoints.
 - SwanLab logging, a static HTML report, a dashboard with a token trace viewer, and heartbeats
   (verl, prime-rl).
 
@@ -73,6 +74,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | Refill (DAPO dynamic sampling) and a pass-rate curriculum | [Choosing the problems](guides/prompts.md) |
 | Exact resume in strict mode, background checkpoints, worker restarts | [Checkpoints and restarts](guides/resume.md) |
 | Carry-over checkpoints that keep the buffered answers | [Checkpoints and restarts](guides/resume.md) |
+| A copy of each checkpoint on S3 or GCS | [Checkpoints and restarts](guides/resume.md#a-copy-on-s3-or-gcs) |
 | Live control API | [Change a run while it trains](guides/control.md) |
 | W&B, TensorBoard and MLflow logging | [Follow a run](guides/logging.md) |
 | Sample of training and eval answers with their rewards | [Run files](reference/files.md#samplesjsonl) |

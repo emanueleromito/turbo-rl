@@ -31,6 +31,7 @@ import yaml
 
 from turbo_rl.buffer import lagged_token_share
 from turbo_rl.cluster.checkpoint import Checkpointer, load_checkpoint
+from turbo_rl.cluster.remote import RemoteRun
 from turbo_rl.cluster.transport import WorkerLost
 from turbo_rl.control import Control, check_token
 from turbo_rl.eval import eval_sets, evaluate, sample_record, split_means
@@ -51,6 +52,13 @@ LOST_WAIT_S = 5.0  # after an error, how long to wait for the hub to see a lost 
 RESTART_PAUSE_S = 10.0  # between two tries to start the workers again
 
 
+def make_remote(cfg) -> RemoteRun | None:
+    """The run's folder under `cluster.checkpoint_url`, or None without that key."""
+    if cfg.cluster.checkpoint_url is None:
+        return None
+    return RemoteRun(cfg.cluster.checkpoint_url, cfg.run.name, cfg.cluster.keep_checkpoints)
+
+
 def check_implemented(cfg) -> None:
     """Fail at start for settings that cannot run."""
     check_available(cfg)
@@ -60,6 +68,7 @@ def check_implemented(cfg) -> None:
         raise ValueError("cluster.keep_checkpoints must be >= 1")
     if cfg.cluster.max_restarts < 0:
         raise ValueError("cluster.max_restarts must be >= 0")
+    make_remote(cfg)  # a missing package fails here
     if cfg.mode == "carryover" and not (cfg.model.lora.enabled or cfg.train.carryover_drain):
         raise ValueError("mode carryover needs model.lora.enabled or train.carryover_drain: "
                          "running answers finish on the weights they started with")
@@ -342,7 +351,8 @@ async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bo
 
 
 async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=None,
-                 control=None, restarts=(), started: list | None = None) -> dict:
+                 control=None, restarts=(), started: list | None = None,
+                 remote: RemoteRun | None = None) -> dict:
     """One attempt of the run. `started` gets an entry each time the workers come up."""
     source = make_source(cfg)
     tasks = train_tasks(cfg, source)
@@ -359,7 +369,8 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
     guards = make_guards(cfg.rewards, cfg.rollout.max_new_tokens)
     tokenizer = load_tokenizer(cfg)
     pool = engine = scheduler = None
-    ckpt = Checkpointer(run_dir, cfg.cluster.keep_checkpoints, cfg.cluster.async_checkpoint)
+    ckpt = Checkpointer(run_dir, cfg.cluster.keep_checkpoints, cfg.cluster.async_checkpoint,
+                        remote)
     try:
         pool = RewardPool(source, cfg.rewards.timeout_seconds, "answer_tag" in cfg.rewards.guards)
         # only a restart waits: until the workers have come up once, a wrong config must not wait
@@ -511,6 +522,11 @@ def train(cfg, resume=None) -> Path:
         cfg.run.output_dir, cfg.run.name = str(resume.parent), resume.name
     t_start = time.monotonic() - elapsed  # wall clock includes the time before the checkpoint
     run_dir = Path(cfg.run.output_dir) / cfg.run.name
+    remote = make_remote(cfg)  # after a resume has set run.name
+    # listing also fails here on wrong credentials
+    if saved is None and remote and remote.steps():
+        raise FileExistsError(f"{remote.url} already has checkpoints: use another run.name or "
+                              f"cluster.checkpoint_url, or delete them yourself")
     run_dir.mkdir(parents=True, exist_ok=True)
     if saved is None:
         _fresh_files(run_dir)
@@ -529,7 +545,7 @@ def train(cfg, resume=None) -> Path:
         while True:
             try:
                 out = asyncio.run(_train(cfg, run_dir, t_start, saved, log, control,
-                                         restarts, started))
+                                         restarts, started, remote))
                 break
             except WorkerLost as e:
                 # gave_up: the last try of a wait, already counted in this restart

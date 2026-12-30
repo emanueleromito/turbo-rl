@@ -67,12 +67,13 @@ def cpu_copy(state):
 
 class Checkpointer:
     """Writes checkpoints in order. With `background`, the state is copied to the CPU and
-    written in a thread; the next save and `close` wait for the write before."""
+    written in a thread; the next save and `close` wait for the write before. With `remote`
+    (a `RemoteRun`), each file is then uploaded; a failed upload only warns."""
 
-    def __init__(self, run_dir, keep: int = 1, background: bool = False) -> None:
+    def __init__(self, run_dir, keep: int = 1, background: bool = False, remote=None) -> None:
         if keep < 1:
             raise ValueError("cluster.keep_checkpoints must be >= 1")
-        self.run_dir, self.keep = Path(run_dir), keep
+        self.run_dir, self.keep, self.remote = Path(run_dir), keep, remote
         self._pool = ThreadPoolExecutor(1, "checkpoint") if background else None
         self._pending: Future | None = None
 
@@ -80,10 +81,19 @@ class Checkpointer:
         """Write a checkpoint of this step, in the background if so configured."""
         self.wait()
         if self._pool is None:
-            save_checkpoint(self.run_dir, step, state, self.keep)
+            self._write(step, state)
             return
-        self._pending = self._pool.submit(save_checkpoint, self.run_dir, step, cpu_copy(state),
-                                          self.keep)
+        self._pending = self._pool.submit(self._write, step, cpu_copy(state))
+
+    def _write(self, step: int, state: dict) -> None:
+        path = save_checkpoint(self.run_dir, step, state, self.keep)
+        if self.remote is None:
+            return
+        try:
+            self.remote.upload(self.run_dir, path)
+        except Exception as exc:  # the local file exists; the next checkpoint tries again
+            warnings.warn(f"could not copy {path.name} to {self.remote.url}: "
+                          f"{type(exc).__name__}: {exc}")
 
     def wait(self) -> None:
         """Wait for the write in flight; raise its error."""
