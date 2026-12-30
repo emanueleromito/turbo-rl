@@ -244,10 +244,11 @@ class LoggingConfig(_Model):
 
 
 class ClusterConfig(_Model):
-    # external: start no workers; `workers` of them connect with the token in TURBO_RL_TOKEN
-    launcher: Literal["local", "ssh", "slurm", "ray", "external"] = "local"
+    # external, skypilot: start no workers; they connect with the token in TURBO_RL_TOKEN
+    launcher: Literal["local", "ssh", "slurm", "ray", "external", "skypilot"] = "local"
     hosts_file: str | None = None
-    workers: int | None = None  # external and ray: how many workers, one per GPU
+    # external, ray, skypilot: how many workers, one per GPU; skypilot: null = the task's GPUs
+    workers: int | None = None
     controller_port: int = 5555
     # ray: the host name or address of this machine that workers connect to;
     # null = found automatically

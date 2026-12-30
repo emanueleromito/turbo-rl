@@ -51,6 +51,37 @@ GPUs, the tasks wait, and the run ends with an error after 600 s.
 - Anyone who can use the Ray cluster can run code on it, so use one that only trusted people can
   reach.
 
+## SkyPilot
+
+[SkyPilot](https://docs.skypilot.ai) starts cloud machines and runs the same commands on each of
+them. Install it yourself: turbo-rl does not depend on it, and does not rent machines itself.
+
+```yaml
+cluster:
+  launcher: skypilot
+```
+
+The controller starts no workers. It waits for `SKYPILOT_NUM_NODES` times
+`SKYPILOT_NUM_GPUS_PER_NODE` of them, which SkyPilot sets inside a task. A set `cluster.workers`
+wins over these.
+
+[`examples/skypilot.yaml`](https://github.com/emanueleromito/turbo-rl/blob/main/examples/skypilot.yaml)
+is a task for 2 machines. Put your config in `my_run.yaml` at the root of the checkout, choose the
+GPUs under `resources`, set `TURBO_RL_TOKEN` to a long random string, and launch from the root:
+
+```bash
+sky launch -c NAME --secret TURBO_RL_TOKEN examples/skypilot.yaml
+```
+
+- **The machines cost money until `sky down NAME`**, also after the task has ended.
+- The final model is in the run directory on the first worker's machine.
+- Keep `cluster.max_restarts` at 0: inside a task nothing starts the workers again.
+- For machines that can be taken back, use SkyPilot's managed jobs (`sky jobs launch`), which run
+  the task again. Set [`cluster.checkpoint_url`](resume.md#a-copy-on-s3-or-gcs) and install `s3fs`
+  or `gcsfs` in `setup`; `--resume auto` then goes on from the bucket.
+- A managed job removes its machines when it ends, and `final/` is not copied to the bucket. To keep
+  the final model, add a command to `run` that copies it after `turbo-rl train`.
+
 ## Anything else
 
 For Kubernetes, a cloud service, or any tool that starts the machines itself:
@@ -79,7 +110,7 @@ resolve when they start. To start the workers one by one, give `--gpu` a GPU ind
 - `ssh` counts the GPUs with `nvidia-smi` on each host. `slurm` reads the nodes with
   `scontrol show hostnames $SLURM_JOB_NODELIST`.
 - `local`, `ssh`, `slurm` and `ray` make a random token per run and pass it to the workers. Only
-  `external` needs you to set it.
+  `external` and `skypilot` need you to set it.
 - The PyTorch master is the first worker: on the controller's host, or at the first remote host's
   address.
 - One process, the controller, holds no model. It sends prompts to the workers and gets back tokens,

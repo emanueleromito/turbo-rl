@@ -1,6 +1,6 @@
 """Starts one worker per GPU (locally, over SSH, under Slurm or on a Ray cluster, or waits for
-workers another tool starts) and hides them behind the Engine and Trainer interfaces the controller
-uses on one GPU.
+workers that SkyPilot or another tool starts) and hides them behind the Engine and Trainer
+interfaces the controller uses on one GPU.
 
 Workers on the controller's machine get the first ranks, and rank 0 writes the saved model. With
 `ssh` and `slurm` the controller machine must be one of the machines that run workers.
@@ -368,6 +368,18 @@ class ClusterTrainer:
         self.cluster.close()
 
 
+def skypilot_workers() -> int:
+    """One worker per GPU of the SkyPilot task this process runs in."""
+    names = ("SKYPILOT_NUM_NODES", "SKYPILOT_NUM_GPUS_PER_NODE")
+    if not all(os.environ.get(n) for n in names):
+        raise ValueError(f"cluster.launcher skypilot: {' and '.join(names)} are not set. Run "
+                         "inside a SkyPilot task, or set cluster.workers")
+    nodes, gpus = (int(os.environ[n]) for n in names)
+    if nodes * gpus < 1:
+        raise ValueError("cluster.launcher skypilot: the task has no GPU; set cluster.workers")
+    return nodes * gpus
+
+
 def _start(cfg, workers: int | None):
     """(bind address, world size, function that starts the workers given port and token)."""
     c = cfg.cluster
@@ -391,12 +403,16 @@ def _start(cfg, workers: int | None):
                     procs.start(f"ssh to {host} for gpu {i}", argv, token, stdin_token=True)
 
         return f"*:{c.controller_port}", sum(counts), start
-    if c.launcher == "external":  # another tool (Kubernetes, a cloud job, by hand) starts them
-        if not c.workers or c.workers < 1:
-            raise ValueError("cluster.launcher external needs cluster.workers")
+    if c.launcher in ("external", "skypilot"):  # another tool starts them
+        world = c.workers
+        if world is None and c.launcher == "skypilot":
+            world = skypilot_workers()
+        if not world or world < 1:
+            raise ValueError(f"cluster.launcher {c.launcher} needs cluster.workers")
         if not os.environ.get("TURBO_RL_TOKEN"):
-            raise ValueError("cluster.launcher external needs the run token in TURBO_RL_TOKEN")
-        return f"*:{c.controller_port}", c.workers, lambda procs, port, token: None
+            raise ValueError(f"cluster.launcher {c.launcher} needs the run token in "
+                             "TURBO_RL_TOKEN")
+        return f"*:{c.controller_port}", world, lambda procs, port, token: None
     if c.launcher == "ray":
         from turbo_rl.cluster import ray_launcher
 
@@ -427,7 +443,7 @@ def make_cluster(cfg, tokenizer=None, workers: int | None = None):
     """(ClusterEngine, ClusterTrainer). `workers` overrides the local GPU count. The tokenizer
     is not used: each worker loads its own."""
     bind, world, start = _start(cfg, workers)
-    external = cfg.cluster.launcher == "external"
+    external = cfg.cluster.launcher in ("external", "skypilot")
     token = os.environ["TURBO_RL_TOKEN"] if external else secrets.token_hex(32)
     procs = Processes()
     hub = Hub(bind, token, world, procs.poll)

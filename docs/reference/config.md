@@ -47,7 +47,8 @@ These are checked when the run starts (`controller.check_implemented` and the co
   `tasks.verifiers.allow_judge: true` for an env with an LLM judge.
 - `tasks.curriculum.promote: true` needs at least one task with `tasks.difficulty >= 1`.
 - `cluster.launcher: ssh` needs `cluster.hosts_file`; `ray` needs `cluster.workers` and the `ray`
-  package; `external` needs `cluster.workers` and `TURBO_RL_TOKEN`.
+  package; `external` needs `cluster.workers` and `TURBO_RL_TOKEN`; `skypilot` needs
+  `TURBO_RL_TOKEN`, and `cluster.workers` outside a SkyPilot task.
 - `model.quantize: nf4` needs a CUDA GPU.
 - A task in `tasks.held_out_tasks` is never used for training.
 
@@ -255,9 +256,9 @@ column is YAML `null` (Python `None`).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `cluster.launcher` | `Literal["local", "ssh", "slurm", "ray", "external"]` | `local` | how workers start: `local`, `ssh`, `slurm`, `ray`, or `external` |
+| `cluster.launcher` | `Literal["local", "ssh", "slurm", "ray", "external", "skypilot"]` | `local` | how workers start: `local`, `ssh`, `slurm`, `ray`, `external`, or `skypilot` |
 | `cluster.hosts_file` | `str \| None` | `null` | ssh: file with one host per line (`#` lines skipped) |
-| `cluster.workers` | `int \| None` | `null` | external and ray: how many workers, one per GPU |
+| `cluster.workers` | `int \| None` | `null` | external, ray, skypilot: how many workers, one per GPU; skypilot: null = the task's GPUs |
 | `cluster.controller_port` | `int` | `5555` | port workers connect to (cluster mode) |
 | `cluster.controller_address` | `str \| None` | `null` | ray: the host name or address of this machine that workers connect to; null = found automatically |
 | `cluster.checkpoint_every_steps` | `int` | `50` | write a checkpoint every this many steps |

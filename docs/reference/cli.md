@@ -122,8 +122,9 @@ turbo-rl worker --controller HOST:PORT --gpu INDEX|all [--wait SECONDS]
 ```
 
 Run the workers of a run on several GPUs. The launchers `local`, `ssh`, `slurm` and `ray` call this for you;
-with `external` you [start it yourself](../guides/multi-machine.md#anything-else). The token is read
-from `TURBO_RL_TOKEN`.
+with `external` you [start it yourself](../guides/multi-machine.md#anything-else), and with `skypilot`
+the [SkyPilot task](../guides/multi-machine.md#skypilot) does. The token is read from
+`TURBO_RL_TOKEN`.
 
 | Argument | Meaning |
 |---|---|
@@ -141,5 +142,5 @@ stopped and the command exits with its code.
 |---|---|
 | `CUDA_VISIBLE_DEVICES` | The GPUs a run may use |
 | `TURBO_RL_HEARTBEAT_URL` | An `http://` or `https://` address to request while a run makes progress ([details](../guides/logging.md#be-told-when-a-run-stops)). Unset: no request |
-| `TURBO_RL_TOKEN` | Secret for the control API and for `cluster.launcher: external`. Set the same value on every side |
+| `TURBO_RL_TOKEN` | Secret for the control API and for `cluster.launcher: external` or `skypilot`. Set the same value on every side |
 | `TURBO_RL_VLLM_ANY_VERSION` | `1`: start on a vLLM version other than the pinned one. The internal paths are still checked |

@@ -9,9 +9,11 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 import torch
+import yaml
 
 from conftest import write_jsonl
 from turbo_rl.cluster import launcher
@@ -650,6 +652,61 @@ def test_slurm_launcher_with_fake_scontrol_and_srun(tmp_path, model_dir, monkeyp
         _run_steps(engine, trainer, 1)
     finally:
         engine.close()
+
+
+def test_skypilot_launcher_counts_the_workers_of_the_task(tmp_path, model_dir, monkeypatch):
+    """`launcher: skypilot` with the task's variables faked: one machine with 2 GPUs."""
+    port = launcher_port()
+    cfg = _config(tmp_path, model_dir, launcher="skypilot", controller_port=port)
+    monkeypatch.delenv("SKYPILOT_NUM_NODES", raising=False)
+    monkeypatch.delenv("SKYPILOT_NUM_GPUS_PER_NODE", raising=False)
+    monkeypatch.setenv("TURBO_RL_TOKEN", "shared-secret")
+    with pytest.raises(ValueError, match="inside a SkyPilot task, or set cluster.workers"):
+        make_cluster(cfg)
+    monkeypatch.setenv("SKYPILOT_NUM_NODES", "1")
+    monkeypatch.setenv("SKYPILOT_NUM_GPUS_PER_NODE", "2")
+    assert launcher._start(cfg, None)[1] == 2
+    cfg.cluster.workers = 3  # wins over the task's count
+    assert launcher._start(cfg, None)[1] == 3
+    cfg.cluster.workers = None
+    monkeypatch.delenv("TURBO_RL_TOKEN")
+    with pytest.raises(ValueError, match="TURBO_RL_TOKEN"):
+        make_cluster(cfg)
+    monkeypatch.setenv("TURBO_RL_TOKEN", "shared-secret")
+    workers = [subprocess.Popen(launcher.worker_command(f"127.0.0.1:{port}", i),
+                                stdin=subprocess.DEVNULL) for i in range(2)]
+    try:
+        engine, trainer = make_cluster(cfg)
+        try:
+            assert engine.world == 2 and engine.cluster.procs.running == []
+            _run_steps(engine, trainer, 1)
+        finally:
+            engine.close()
+        for w in workers:
+            assert w.wait(60) == 0
+    finally:
+        for w in workers:
+            if w.poll() is None:
+                w.kill()
+
+
+def test_skypilot_example_task():
+    path = Path(__file__).parents[1] / "examples" / "skypilot.yaml"
+    text = path.read_text(encoding="utf-8")
+    task = yaml.safe_load(text)
+    assert task["num_nodes"] == 2
+    assert task["secrets"] == {"TURBO_RL_TOKEN": None}  # required, and no value in the file
+    assert "TURBO_RL_TOKEN" not in task.get("envs", {})
+    assert "TURBO_RL_TOKEN=" not in task["setup"] + task["run"]
+
+
+@needs_bash
+def test_skypilot_example_run_is_valid_bash():
+    path = Path(__file__).parents[1] / "examples" / "skypilot.yaml"
+    run = yaml.safe_load(path.read_text(encoding="utf-8"))["run"]
+    # bytes: a text pipe on Windows writes "\r\n", which bash rejects
+    done = subprocess.run([_bash(), "-n"], input=run.encode(), capture_output=True, timeout=30)
+    assert done.returncode == 0, done.stderr
 
 
 def test_external_launcher_waits_for_workers_started_elsewhere(tmp_path, model_dir, monkeypatch):
