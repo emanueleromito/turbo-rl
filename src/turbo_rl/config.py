@@ -230,6 +230,10 @@ class LoggingConfig(_Model):
     mlflow: bool = False
     mlflow_tracking_uri: str | None = None  # None = MLflow's own default
     mlflow_experiment: str = "turbo-rl"
+    swanlab: bool = False  # mirror steps.jsonl and eval.jsonl to SwanLab
+    swanlab_project: str = "turbo-rl"  # SwanLab project
+    swanlab_workspace: str | None = None  # SwanLab workspace; None = your default
+    swanlab_mode: Literal["online", "offline", "local"] = "online"  # SwanLab mode
     # one GPU's dense peak TFLOP/s for model.dtype, from its datasheet: summary.json then has `mfu`
     gpu_peak_tflops: float | None = None
     # answers of the first this many trained groups of each step go to samples.jsonl; 0 = off

@@ -52,8 +52,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 
 **Operations**
 
-- SwanLab logging, a static HTML report, a dashboard with a token trace viewer, and heartbeats
-  (verl, prime-rl).
+- A static HTML report, a dashboard with a token trace viewer, and heartbeats (verl, prime-rl).
 
 ## Not planned
 
@@ -77,7 +76,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | A copy of each checkpoint on S3 or GCS, and resume from it on a new machine | [Checkpoints and restarts](guides/resume.md#a-copy-on-s3-or-gcs) |
 | Start or resume with the same command (`--resume auto`) | [Checkpoints and restarts](guides/resume.md#machines-that-can-be-taken-away) |
 | Live control API | [Change a run while it trains](guides/control.md) |
-| W&B, TensorBoard and MLflow logging | [Follow a run](guides/logging.md) |
+| W&B, TensorBoard, MLflow and SwanLab logging | [Follow a run](guides/logging.md) |
 | Sample of training and eval answers with their rewards | [Run files](reference/files.md#samplesjsonl) |
 | Entropy estimate of the sampled answers in every step | [Run files](reference/files.md#stepsjsonl) |
 | Evaluation pinned to one weight version | [Scoring and evaluation](guides/scoring.md#in-detail) |

@@ -1,4 +1,4 @@
-"""Metric loggers: W&B, TensorBoard and MLflow mirror the controller's step and eval records.
+"""Metric loggers: W&B, TensorBoard, MLflow and SwanLab mirror the step and eval records.
 
 The files under the run dir stay the record of a run: `steps.jsonl` (one line per step) and
 `eval.jsonl` (one line per eval cell) are written as they happen and can be followed with
@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 from pathlib import Path
 from typing import Protocol
 
@@ -18,6 +19,7 @@ from turbo_rl.wandb_log import WandbLogger, scalars
 from turbo_rl.wandb_log import check_available as check_wandb
 
 MLFLOW_ID_FILE = "mlflow_id.txt"
+SWANLAB_ID_FILE = "swanlab_id.txt"
 LOGGED_STEPS_FILE = "logged_steps.json"
 
 
@@ -47,6 +49,8 @@ def check_available(cfg) -> None:
         _need("tensorboard", "tensorboard", "tensorboard")
     if cfg.logging.mlflow:
         _need("mlflow", "mlflow", "mlflow")
+    if cfg.logging.swanlab and importlib.util.find_spec("swanlab") is None:
+        raise ModuleNotFoundError("logging.swanlab needs the swanlab package: pip install swanlab")
 
 
 class TensorBoardLogger:
@@ -110,6 +114,43 @@ class MlflowLogger:
         if summary:
             self._log({f"summary/{k}": v for k, v in scalars(summary).items()}, None)
         self._mlflow.end_run(status="FINISHED" if summary is not None else "FAILED")
+
+
+class SwanLabLogger:
+    """The run id is kept in `swanlab_id.txt`, so a resumed run continues the same SwanLab run."""
+
+    def __init__(self, cfg, run_dir: Path) -> None:
+        import swanlab
+
+        self._swanlab = swanlab
+        self._last_step = None
+        id_path = Path(run_dir) / SWANLAB_ID_FILE
+        if id_path.exists():
+            run_id = id_path.read_text(encoding="utf-8").strip()
+        else:
+            run_id = secrets.token_hex(8)
+            id_path.write_text(run_id, encoding="utf-8")
+        log = cfg.logging
+        self._run = swanlab.init(project=log.swanlab_project, workspace=log.swanlab_workspace,
+                                 experiment_name=cfg.run.name, config=cfg.model_dump(),
+                                 logdir=str(Path(run_dir) / "swanlab"), mode=log.swanlab_mode,
+                                 id=run_id, resume="allow")
+
+    def _log(self, values: dict, step: int) -> None:
+        self._last_step = step if self._last_step is None else max(step, self._last_step)
+        self._run.log(values, step=step)
+
+    def step(self, record: dict) -> None:
+        self._log(scalars(record), record["step"])
+
+    def eval(self, step: int, means: dict[str, float]) -> None:
+        self._log({f"eval/{split}": acc for split, acc in means.items()}, step)
+
+    def finish(self, summary: dict | None = None) -> None:
+        if summary:
+            values = {f"summary/{k}": v for k, v in scalars(summary).items()}
+            self._run.log(values, step=self._last_step)  # None: no step seen
+        self._swanlab.finish()
 
 
 def _flat(d: dict, prefix: str = "") -> dict:
@@ -177,7 +218,7 @@ class MultiLogger:
 def make_logger(cfg, run_dir: Path) -> MultiLogger | None:
     """The enabled backends as one logger, or None."""
     kinds = [(cfg.logging.wandb, WandbLogger), (cfg.logging.tensorboard, TensorBoardLogger),
-             (cfg.logging.mlflow, MlflowLogger)]
+             (cfg.logging.mlflow, MlflowLogger), (cfg.logging.swanlab, SwanLabLogger)]
     loggers = []
     try:
         for on, kind in kinds:

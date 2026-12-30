@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 RECORDS = ("config.yaml", "steps.jsonl", "eval.jsonl", "samples.jsonl", "control.jsonl",
-           "logged_steps.json", "wandb_id.txt", "mlflow_id.txt")
+           "logged_steps.json", "wandb_id.txt", "mlflow_id.txt", "swanlab_id.txt")
 PACKAGES = {"s3": "s3fs", "s3a": "s3fs", "gs": "gcsfs", "gcs": "gcsfs"}
 _CHECKPOINT = re.compile(r"step_(\d{8,})\.pt")
 

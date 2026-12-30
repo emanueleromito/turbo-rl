@@ -11,8 +11,9 @@ To read the answers themselves, for example to find out why a score is 0, set
 `logging.sample_groups` (training) or `logging.sample_eval_problems` (evaluation). The answers and
 their rewards go to [`samples.jsonl`](../reference/files.md#samplesjsonl).
 
-For curves, send the same numbers to TensorBoard, Weights & Biases or MLflow. Each is an extra to
-install, for example `uv pip install -e ".[tensorboard]"`. Set this in `my_run.yaml`:
+For curves, send the same numbers to TensorBoard, Weights & Biases, MLflow or SwanLab. The first
+three are extras to install, for example `uv pip install -e ".[tensorboard]"`. SwanLab has no
+extra: `pip install swanlab`. Set this in `my_run.yaml`:
 
 ```yaml
 logging:
@@ -30,11 +31,16 @@ logging:
   wandb: true                 # needs .[wandb]
   wandb_project: turbo-rl
   mlflow: true                # needs .[mlflow]
+  swanlab: true               # needs the swanlab package
+  swanlab_mode: online        # or offline, local
 ```
 
-A resumed run continues the same W&B and MLflow runs. Their ids are kept in `wandb_id.txt` and
-`mlflow_id.txt` in the run directory. A new run (without `--resume`, or with `--resume auto` and no
-checkpoint file) gets new W&B and MLflow runs, also when its directory was used before.
+SwanLab writes its own files under `swanlab/` in the run directory. It has the summary numbers as
+`summary/<name>`, logged at the last step.
+
+A resumed run continues the same W&B, MLflow and SwanLab runs. Their ids are kept in `wandb_id.txt`,
+`mlflow_id.txt` and `swanlab_id.txt` in the run directory. A new run (without `--resume`, or with
+`--resume auto` and no checkpoint file) gets new ones, also when its directory was used before.
 
 What to look at first:
 

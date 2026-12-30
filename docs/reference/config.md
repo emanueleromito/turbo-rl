@@ -40,7 +40,8 @@ These are checked when the run starts (`controller.check_implemented` and the co
 - `rollout.speculative_ngram_tokens` must be >= 0, and above 0 it needs `rollout.backend: vllm`.
 - `cluster.keep_checkpoints >= 1` and `cluster.max_restarts >= 0`.
 - `control.enabled: true` needs the token in the environment variable `TURBO_RL_TOKEN`.
-- `logging.wandb`, `logging.tensorboard` and `logging.mlflow` need their package installed.
+- `logging.wandb`, `logging.tensorboard`, `logging.mlflow` and `logging.swanlab` need their package
+  installed.
 - `tasks.source: jsonl` needs `tasks.path`.
 - `tasks.source: verifiers` needs `tasks.verifiers.env`, `tasks.difficulty: 0`, and
   `tasks.verifiers.allow_judge: true` for an env with an LLM judge.
@@ -241,6 +242,10 @@ column is YAML `null` (Python `None`).
 | `logging.mlflow` | `bool` | `false` | mirror steps.jsonl and eval.jsonl to MLflow |
 | `logging.mlflow_tracking_uri` | `str \| None` | `null` | None = MLflow's own default |
 | `logging.mlflow_experiment` | `str` | `turbo-rl` | MLflow experiment name |
+| `logging.swanlab` | `bool` | `false` | mirror steps.jsonl and eval.jsonl to SwanLab |
+| `logging.swanlab_project` | `str` | `turbo-rl` | SwanLab project |
+| `logging.swanlab_workspace` | `str \| None` | `null` | SwanLab workspace; None = your default |
+| `logging.swanlab_mode` | `Literal["online", "offline", "local"]` | `online` | SwanLab mode |
 | `logging.gpu_peak_tflops` | `float \| None` | `null` | one GPU's dense peak TFLOP/s for model.dtype; adds `mfu` to summary.json |
 | `logging.sample_groups` | `int` | `0` | answers of the first this many trained groups of each step go to samples.jsonl; 0 = off |
 | `logging.sample_eval_problems` | `int` | `0` | the same for the first this many problems per task and language of each evaluation |

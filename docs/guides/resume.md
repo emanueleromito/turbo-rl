@@ -36,8 +36,8 @@ cluster:
 
 - **What is copied.** After each checkpoint is written, to `<checkpoint_url>/<run.name>/`: the
   files a resume needs (`config.yaml`, `steps.jsonl`, `eval.jsonl`, `samples.jsonl`,
-  `control.jsonl`, `logged_steps.json`, `wandb_id.txt`, `mlflow_id.txt`, those that exist), then the
-  checkpoint. `keep_checkpoints` applies there too. `gpu.jsonl`, `events.jsonl` and `final/` are not
+  `control.jsonl`, `logged_steps.json`, `wandb_id.txt`, `mlflow_id.txt`, `swanlab_id.txt`, those
+  that exist), then the checkpoint. `keep_checkpoints` applies there too. `gpu.jsonl`, `events.jsonl` and `final/` are not
   copied, and the local files stay as they are.
 - **Time.** Without `async_checkpoint` each step that saves waits for the upload. With it, the
   upload runs in the background, and the next checkpoint waits for it to end.
@@ -114,9 +114,9 @@ must outlive the machine, so set `checkpoint_url` or put `run.output_dir` on a d
   workers have come up once, a failed start is not waited for, so a wrong config fails without this
   delay (a worker process that exits during startup still counts as lost, for `max_restarts`).
   Control commands sent during the wait apply only after the run goes on.
-- **W&B, MLflow and TensorBoard** get each step and each eval step once: what was sent first is
-  kept, and the repeated steps are not sent again. In carry-over mode the repeated steps can differ
-  from the first ones, so `steps.jsonl` and `eval.jsonl` are the record.
+- **W&B, MLflow, SwanLab and TensorBoard** get each step and each eval step once: what
+  was sent first is kept, and the repeated steps are not sent again. In carry-over mode the repeated
+  steps can differ from the first ones, so `steps.jsonl` and `eval.jsonl` are the record.
 - **The final model** goes to `final/` when `run.save_final` is true, unless the run was ended with
   `turbo-rl ctl ... stop`.
 
