@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import operator
 import random
 from dataclasses import dataclass
 from typing import Protocol
@@ -16,6 +17,11 @@ class Problem:
       problem.
     - `prompt`: the user message.
     - `system`: the system message, or None.
+
+    `task`, `language`, `prompt` and `system` are plain text, `seed` and `difficulty` whole
+    numbers. `str` subclasses such as NumPy's `str_` become `str`, and integer types such as
+    NumPy's `int64` become `int`, so that checkpoints stay loadable. Any other type raises
+    TypeError.
     """
 
     task: str
@@ -24,6 +30,24 @@ class Problem:
     difficulty: int
     prompt: str
     system: str | None = None  # system message, if the task source has one
+
+    def __post_init__(self) -> None:
+        for name in ("task", "language", "prompt", "system"):
+            value = getattr(self, name)
+            if name == "system" and value is None:
+                continue
+            if not isinstance(value, str):
+                raise TypeError(f"Problem.{name} must be a str, got {type(value).__name__}")
+            # str.__str__, not str(): a subclass may override __str__
+            object.__setattr__(self, name, str.__str__(value))
+        for name in ("seed", "difficulty"):
+            value = getattr(self, name)
+            try:
+                number = operator.index(value)
+            except TypeError:
+                raise TypeError(
+                    f"Problem.{name} must be an int, got {type(value).__name__}") from None
+            object.__setattr__(self, name, number)
 
 
 class TaskSource(Protocol):

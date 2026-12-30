@@ -43,6 +43,9 @@ class MyTasks:
         return float(answer.strip() == str(problem.seed + 1))
 ```
 
+- The fields of a `Problem` are plain text (`task`, `language`, `prompt`, `system`; `system` may
+  be None) and whole numbers (`seed`, `difficulty`). NumPy strings and integers are turned into
+  `str` and `int`; any other type raises `TypeError`.
 - `build` must return the same problem for the same arguments. Training seeds start at the run
   seed; evaluation seeds start at 1,000,000,000, so the two never mix.
 - `score` gets the text inside the last `<answer>` tag, and runs in a separate process with a time

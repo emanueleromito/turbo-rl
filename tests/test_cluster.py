@@ -23,7 +23,7 @@ from turbo_rl.engine.base import Rollout
 from turbo_rl.tasks.base import Problem
 from turbo_rl.trainer.ddp import Trainer
 
-PROBLEM = Problem("add", 3, "en", "[en] add: 3+3=?", "Answer in <answer></answer>.")
+PROBLEM = Problem("add", 3, "en", 0, "[en] add: 3+3=?", "Answer in <answer></answer>.")
 
 
 def _config(tmp_path, model_dir, **cluster):

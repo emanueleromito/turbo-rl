@@ -1,11 +1,39 @@
 import random
+import warnings
+from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
 from turbo_rl.cluster import checkpoint
 from turbo_rl.cluster.checkpoint import Checkpointer, load_checkpoint, save_checkpoint
+from turbo_rl.tasks.base import Problem
+
+
+def test_problem_with_numpy_values_stays_loadable(tmp_path):
+    text, number = np.str_("p"), np.int64(2)
+    problem = Problem(text, number, text, number, text, text)
+    values = asdict(problem)
+    assert {k: type(v) for k, v in values.items()} == {
+        "task": str, "seed": int, "language": str, "difficulty": int, "prompt": str,
+        "system": str}
+    save_checkpoint(tmp_path, 1, {"scheduler": {"queue": [values]}, "step": 1})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = load_checkpoint(tmp_path)
+    assert Problem(**out["scheduler"]["queue"][0]) == problem
+
+
+@pytest.mark.parametrize("field, value", [
+    ("task", None), ("language", b"en"), ("prompt", 5), ("system", 5),
+    ("seed", "1"), ("difficulty", 1.5)])
+def test_problem_refuses_other_types(field, value):
+    values = {"task": "t", "seed": 1, "language": "en", "difficulty": 0, "prompt": "p"}
+    assert Problem(**values).system is None
+    with pytest.raises(TypeError, match=f"Problem.{field} must be .*{type(value).__name__}"):
+        Problem(**{**values, field: value})
 
 
 def test_round_trip(tmp_path):
