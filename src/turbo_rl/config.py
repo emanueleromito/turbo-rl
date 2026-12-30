@@ -230,6 +230,10 @@ class LoggingConfig(_Model):
     mlflow_experiment: str = "turbo-rl"
     # one GPU's dense peak TFLOP/s for model.dtype, from its datasheet: summary.json then has `mfu`
     gpu_peak_tflops: float | None = None
+    # answers of the first this many trained groups of each step go to samples.jsonl; 0 = off
+    sample_groups: int = Field(0, ge=0)
+    # the same for the first this many problems per task and language of each evaluation
+    sample_eval_problems: int = Field(0, ge=0)
 
 
 class ClusterConfig(_Model):

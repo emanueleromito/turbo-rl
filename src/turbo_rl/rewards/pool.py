@@ -112,6 +112,7 @@ def score_group(pool: RewardPool, guards: list, group: list) -> None:
     token; with the `drop_truncated` guard an answer that hit the token limit is not in the loss."""
     todo = [r for r in group if r.reward is None and r.finish_reason != "cancelled"]
     for r, score in zip(todo, pool.score([(r.problem, r.text) for r in todo])):
+        r.score = score
         r.reward, r.in_loss = apply_guards(guards, r, score)
     for r in group:
         r.reward = r.reward or 0.0

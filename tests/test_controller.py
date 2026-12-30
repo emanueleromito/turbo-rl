@@ -344,6 +344,66 @@ def test_resume_equals_uninterrupted(tmp_path, model_dir, monkeypatch, lora, tas
         assert sum(s["dropped_zero_groups"] for s in after) > 0
 
 
+def test_samples(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    base = _config(tmp_path, model_dir)
+    keys = {"cluster": {"checkpoint_every_steps": 2},
+            "logging": {"sample_groups": 1, "sample_eval_problems": 1}}
+    path = _edit(base, "s", run={"steps": 4, "save_final": False}, **keys)
+    run = tmp_path / "runs" / "s"
+
+    run_step = controller.StrictScheduler.run_step
+
+    async def killed(self, step, rec):
+        if step == 4:
+            raise RuntimeError("killed")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", killed)
+    assert "killed" in str(runner.invoke(app, ["train", str(path)]).exception)
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", run_step)
+    assert runner.invoke(app, ["train", str(path), "--resume", str(run)],
+                         catch_exceptions=False).exit_code == 0
+
+    rows = _lines(run / "samples.jsonl")
+    train = [r for r in rows if r["split"] is None]
+    # one group of 4 answers per step; step 3, written before and after the kill, only once
+    assert [r["step"] for r in train] == [s for s in (1, 2, 3, 4) for _ in range(4)]
+    for s in _lines(run / "steps.jsonl"):
+        group = [r for r in train if r["step"] == s["step"]]
+        assert all([r["task"], r["seed"], r["language"]] == s["prompts"][0] for r in group)
+        assert all(r["task_reward"] is not None and r["weight_version"] == s["weight_version"]
+                   and r["tokens"] <= 12 for r in group)
+    evals = [r for r in rows if r["split"] is not None]
+    # evals at steps 2 and 4; 3 tasks x 2 languages, one problem each
+    assert [r["step"] for r in evals] == [2] * 6 + [4] * 6
+
+    off = _edit(base, "s", run={"steps": 1, "save_final": False})  # same dir, sampling off
+    assert runner.invoke(app, ["train", str(off)], catch_exceptions=False).exit_code == 0
+    assert not (run / "samples.jsonl").exists()
+
+
+def test_samples_rewards_match_the_step_record(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    def score(pool, guards, group):  # the tiny model never earns a real reward
+        for r in group:
+            r.score = float(r.token_ids[0] % 2)
+            r.reward = r.score + 0.5
+
+    monkeypatch.setattr(controller, "score_group", score)
+    path = _edit(_config(tmp_path, model_dir), "r", run={"steps": 2, "save_final": False},
+                 logging={"sample_groups": 2})  # every group of a step
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "r"
+    rows = _lines(run / "samples.jsonl")
+    assert all(r["split"] is None and r["reward"] == r["task_reward"] + 0.5 for r in rows)
+    for s in _lines(run / "steps.jsonl"):
+        rewards = [r["reward"] for r in rows if r["step"] == s["step"]]
+        assert len(rewards) == 8 and sum(rewards) / 8 == pytest.approx(s["reward_mean"])
+
+
 def test_agreement_check_stops_run(tmp_path, model_dir):
     res = runner.invoke(app, ["train", str(_config(tmp_path, model_dir, agreement_max_gap=0.0))])
     assert res.exit_code != 0

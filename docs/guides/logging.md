@@ -7,6 +7,10 @@ A run of hours needs a way to look in. The simplest one needs no setup: a line i
 tail -f runs/my_run/steps.jsonl
 ```
 
+To read the answers themselves, for example to find out why a score is 0, set
+`logging.sample_groups` (training) or `logging.sample_eval_problems` (evaluation). The answers and
+their rewards go to [`samples.jsonl`](../reference/files.md#samplesjsonl).
+
 For curves, send the same numbers to TensorBoard, Weights & Biases or MLflow. Each is an extra to
 install, for example `uv pip install -e ".[tensorboard]"`. Set this in `my_run.yaml`:
 

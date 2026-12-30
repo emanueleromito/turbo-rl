@@ -32,7 +32,7 @@ from turbo_rl.buffer import lagged_token_share
 from turbo_rl.cluster.checkpoint import Checkpointer, load_checkpoint
 from turbo_rl.cluster.transport import WorkerLost
 from turbo_rl.control import Control, check_token
-from turbo_rl.eval import eval_sets, evaluate, split_means
+from turbo_rl.eval import eval_sets, evaluate, sample_record, split_means
 from turbo_rl.loggers import check_available, make_logger
 from turbo_rl.profiler.events import EventRecorder
 from turbo_rl.profiler.nvml import NvmlSampler
@@ -357,6 +357,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
                     + getattr(engine, "reward_errors", 0)}
 
         steps_path, eval_path = run_dir / "steps.jsonl", run_dir / "eval.jsonl"
+        samples_path = run_dir / "samples.jsonl"
         records, evals, first = [], {}, 1
         # Named states each checkpoint holds besides the trainer's: {name: object with
         # state_dict and load_state_dict}. The data states load before the scheduler is built,
@@ -368,6 +369,8 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             rows = _keep_until(eval_path, saved["step"])
             evals = {k: split_means([r for r in rows if r["step"] == k])
                      for k in sorted({r["step"] for r in rows})}
+            if samples_path.exists():  # sampling may be off now, or have been off before
+                _keep_until(samples_path, saved["step"])
             _load_states(states, saved)
         kind = CarryoverScheduler if cfg.mode == "carryover" else StrictScheduler
         scheduler = kind(cfg, engine, trainer, iter(sampler), partial(score_group, pool, guards))
@@ -384,7 +387,11 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
 
         async def run_eval(step: int) -> None:
             # between steps nothing loads new weights: the whole eval runs on this version
-            rows = await evaluate(cfg, engine, pool, sets, step, scheduler.engine_version)
+            samples = []
+            rows = await evaluate(cfg, engine, pool, sets, step, scheduler.engine_version,
+                                  samples)
+            if samples:
+                _append(samples_path, samples)
             _append(eval_path, [{**r, "rerun": False} for r in rows])
             evals[step] = split_means(rows)
             if log:
@@ -402,6 +409,10 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             records.append({**_step_record(cfg, step, result, len(scheduler.queue)),
                             **counters(), **metrics})
             _append(steps_path, records[-1:])
+            sampled = result.groups[:cfg.logging.sample_groups]
+            if sampled:
+                _append(samples_path, [sample_record(step, None, r, r.score, r.reward)
+                                       for grp in sampled for r in grp])
             if log:
                 log.step(records[-1])
             last = step == cfg.run.steps
@@ -453,7 +464,7 @@ def _fresh_files(run_dir: Path) -> None:
     """Empty the record files and drop the checkpoints of an earlier run under this dir."""
     for name in ("steps.jsonl", "eval.jsonl"):
         (run_dir / name).write_text("", encoding="utf-8")
-    for name in ("events.jsonl", "control.jsonl"):
+    for name in ("events.jsonl", "control.jsonl", "samples.jsonl"):
         (run_dir / name).unlink(missing_ok=True)
     for old in (run_dir / "checkpoints").glob("step_*.pt"):
         old.unlink()

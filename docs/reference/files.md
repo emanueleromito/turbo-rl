@@ -12,6 +12,7 @@ the new run saves its own, which replaces the whole folder.
 | `config.yaml` | At the start: the full config, defaults filled in |
 | [`steps.jsonl`](#stepsjsonl) | After every step |
 | [`eval.jsonl`](#evaljsonl) | After every evaluation |
+| [`samples.jsonl`](#samplesjsonl) | With `logging.sample_groups` or `logging.sample_eval_problems`: after every step or evaluation |
 | [`gpu.jsonl`](#gpujsonl) | All the time, 20 times a second |
 | [`events.jsonl`](#eventsjsonl) | At the end, only when the run uses workers (several GPUs, or a launcher other than `local`) |
 | [`summary.json`](#summaryjson) | At the end |
@@ -71,6 +72,30 @@ One line per split, task and language.
 | `n` | Number of problems |
 | `accuracy` | Mean score |
 | `rerun` | `true` for lines added by `turbo-rl eval` |
+
+## samples.jsonl
+
+One line per answer, to read what the model wrote. Both keys below are 0 (off) by default.
+
+- `logging.sample_groups: N`: every answer of the first N groups trained on in each step. Groups
+  dropped by refill are not among them.
+- `logging.sample_eval_problems: N`: the answers to the first N problems per split, task and
+  language of each evaluation during the run. `turbo-rl eval` adds none.
+
+A resumed run drops the lines after its checkpoint and writes them again. The file holds the full
+answer texts, so it grows with N and the number of steps.
+
+| Field | Meaning |
+|---|---|
+| `step` | As in `steps.jsonl` or `eval.jsonl` |
+| `split` | Empty for a training answer, else the `split` of `eval.jsonl` |
+| `task`, `seed`, `language` | The problem |
+| `text` | The answer |
+| `task_reward` | The checker's score before the reward guards. Empty if the answer was not scored (cut by the straggler stop) |
+| `reward` | The reward after the guards. In evaluation no guards apply: the same as `task_reward` |
+| `tokens` | Answer length in tokens |
+| `finish_reason` | `stop`, `length` (token limit) or `cancelled` |
+| `weight_version` | The weights that generated the answer |
 
 ## summary.json
 
