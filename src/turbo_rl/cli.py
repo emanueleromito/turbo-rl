@@ -38,10 +38,18 @@ def eval_(run_dir: Path) -> None:
     from turbo_rl.rewards.pool import RewardPool
 
     cfg = load_config(run_dir / "config.yaml")
-    cfg.model.name, cfg.model.revision = str(run_dir / "final"), None
+    adapter = None
+    if cfg.model.quantize == "none":
+        cfg.model.name, cfg.model.revision = str(run_dir / "final"), None
+    else:  # QLoRA: final/ holds the adapter only; serve it on the base, as in training
+        from safetensors.torch import load_file
+
+        adapter = load_file(run_dir / "final" / "adapter" / "adapter_model.safetensors")
     source = make_source(cfg)
     sets = eval_sets(cfg, source, train_tasks(cfg, source))
     engine = make_engine(cfg, load_tokenizer(cfg))
+    if adapter is not None:
+        engine.load_weights(1, adapter.items())  # version 0 is the base alone
     pool = RewardPool(source, cfg.rewards.timeout_seconds, "answer_tag" in cfg.rewards.guards)
     try:
         rows = asyncio.run(evaluate(cfg, engine, pool, sets, cfg.run.steps))

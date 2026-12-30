@@ -241,6 +241,36 @@ def test_carryover_end_to_end(tmp_path, model_dir):
     assert runner.invoke(app, ["eval", str(run)], catch_exceptions=False).exit_code == 0
 
 
+def test_eval_of_a_qlora_run_serves_the_adapter_on_the_base(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import cli
+    from turbo_rl.engine.hf import HFEngine
+
+    path = _edit(_config(tmp_path, model_dir), "q", run={"steps": 1},
+                 model={"lora": {"enabled": True, "rank": 4, "alpha": 8}})
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "q"
+    for name in ("config.json", "model.safetensors"):  # QLoRA writes no merged model
+        (run / "final" / name).unlink()
+
+    def quantized(p):  # set after validation: the hf engine has no 4-bit path and ignores it
+        cfg = load_config(p)
+        cfg.model.quantize = "nf4"
+        return cfg
+
+    loaded, load = [], HFEngine.load_weights
+
+    def spy(self, version, weights):
+        weights = dict(weights)
+        loaded.append((self.cfg.model.name, version, set(weights)))
+        load(self, version, weights.items())
+
+    monkeypatch.setattr(cli, "load_config", quantized)
+    monkeypatch.setattr(HFEngine, "load_weights", spy)
+    assert runner.invoke(app, ["eval", str(run)], catch_exceptions=False).exit_code == 0
+    saved = load_file(run / "final" / "adapter" / "adapter_model.safetensors")
+    assert loaded == [(str(model_dir), 1, set(saved))]
+
+
 def test_carryover_full_finetune_with_drain(tmp_path, model_dir):
     path = _edit(_config(tmp_path, model_dir), "drain", mode="carryover", run={"steps": 3},
                  rollout={"over_request": 1.5}, train={"carryover_drain": True})

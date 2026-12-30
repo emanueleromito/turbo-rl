@@ -1,11 +1,15 @@
 import asyncio
+import json
 
 import pytest
 import torch
+from peft import PeftModel
+from transformers import AutoModelForCausalLM
 
 from conftest import make_model
 from test_engine_hf import StepGate, until
 from turbo_rl.config import Config
+from turbo_rl.controller import _save_final
 from turbo_rl.engine.hf import HFEngine
 from turbo_rl.tasks.base import Problem
 from turbo_rl.trainer import ddp
@@ -90,6 +94,72 @@ def test_running_group_keeps_its_adapter(tokenizer):
     eng.unload_version(0)  # already gone
     assert list(eng.model.peft_config) == ["v1"]
     assert _generate(eng)[0].version == 1
+
+
+def _trained(tokenizer, model_dir):
+    """A trainer on the model of `model_dir` after two steps, token ids, and its logits."""
+    trainer, eng = _pair(tokenizer)
+    trainer.cfg.model.name = str(model_dir)
+    rs = _generate(eng)
+    for _ in range(2):
+        trainer.step(rs, ADV)
+    ids = torch.tensor([rs[0].token_ids])
+    trainer.model.eval()
+    return trainer, ids, _logits(trainer.model, ids)
+
+
+def _logits(model, ids):
+    with torch.no_grad():
+        return model(input_ids=ids).logits
+
+
+def _load(path):
+    return AutoModelForCausalLM.from_pretrained(path, dtype=torch.float32).eval()
+
+
+def _with_adapter(model_dir, final):
+    return PeftModel.from_pretrained(_load(model_dir), final / "adapter").eval()
+
+
+def test_final_holds_the_adapter_and_the_merged_model(tokenizer, model_dir, tmp_path):
+    trainer, ids, ours = _trained(tokenizer, model_dir)
+    trainer.cfg.model.revision = "0" * 40
+    assert not torch.allclose(_logits(_load(model_dir), ids), ours, atol=1e-3)
+    _save_final(trainer, tmp_path)
+    meta = json.loads((tmp_path / "adapter" / "adapter_config.json").read_text(encoding="utf-8"))
+    assert (meta["base_model_name_or_path"], meta["revision"]) == (str(model_dir), "0" * 40)
+    torch.testing.assert_close(_logits(_with_adapter(model_dir, tmp_path), ids), ours,
+                               atol=1e-4, rtol=0)
+    torch.testing.assert_close(_logits(_load(tmp_path), ids), ours, atol=1e-4, rtol=0)
+
+
+def test_quantized_base_is_not_merged_into(tokenizer, model_dir, tmp_path, monkeypatch):
+    trainer, ids, ours = _trained(tokenizer, model_dir)
+    trainer.cfg.model.quantize = "nf4"  # stub: the weights here are not 4-bit
+
+    def merge(*a, **kw):
+        raise AssertionError("merged into a quantized base")
+
+    monkeypatch.setattr(trainer.model, "merge_and_unload", merge)
+    _save_final(trainer, tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["adapter"]
+    torch.testing.assert_close(_logits(_with_adapter(model_dir, tmp_path), ids), ours,
+                               atol=1e-4, rtol=0)
+
+
+def test_a_second_save_replaces_the_first(tokenizer, model_dir, tmp_path):
+    final = tmp_path / "final"
+    trainer, _, _ = _trained(tokenizer, model_dir)
+    _save_final(trainer, final)  # LoRA: adapter/ and the merged model
+    trainer, _, _ = _trained(tokenizer, model_dir)
+    trainer.cfg.model.quantize = "nf4"  # stub, as above
+    _save_final(trainer, final)
+    assert [p.name for p in final.iterdir()] == ["adapter"]
+
+    cfg = _cfg()
+    cfg.mode, cfg.model.lora.enabled = "strict", False
+    _save_final(Trainer(cfg, tokenizer, make_model(tokenizer)), final)  # full fine-tuning
+    assert (final / "config.json").exists() and not (final / "adapter").exists()
 
 
 def test_older_rollouts_get_the_decoupled_loss(tokenizer, monkeypatch):

@@ -10,6 +10,8 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - The mismatch correction (`loss.mismatch: correct`) on a real vLLM run.
 - Any loss variant, refill, the adaptive selector or the curriculum on held-out accuracy.
 - Whether speculative decoding (`rollout.speculative_ngram_tokens`) helps.
+- Saving a QLoRA adapter from real 4-bit weights, and `turbo-rl eval` on it. The CPU tests stand in
+  float weights for the 4-bit base and use the `hf` engine.
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`.
 

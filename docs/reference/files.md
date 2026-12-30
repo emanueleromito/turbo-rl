@@ -4,7 +4,8 @@ A run writes to `<run.output_dir>/<run.name>/`. The `.jsonl` files have one JSON
 grow while the run goes on.
 
 A new run (without `--resume`) in a directory that was used before empties or deletes the earlier
-run's records, checkpoints, W&B and MLflow ids and `summary.json`.
+run's records, checkpoints, W&B and MLflow ids and `summary.json`. The earlier `final/` stays until
+the new run saves its own, which replaces the whole folder.
 
 | File | Written |
 |---|---|
@@ -15,7 +16,7 @@ run's records, checkpoints, W&B and MLflow ids and `summary.json`.
 | [`events.jsonl`](#eventsjsonl) | At the end, only when the run uses workers (several GPUs, or a launcher other than `local`) |
 | [`summary.json`](#summaryjson) | At the end |
 | `checkpoints/step_XXXXXXXX.pt` | Every `cluster.checkpoint_every_steps` steps |
-| `final/` | At the end, if `run.save_final` is true: model and tokenizer |
+| `final/` | At the end, if `run.save_final` is true: model and tokenizer. With [LoRA](../guides/lora.md) also `adapter/`; with QLoRA `adapter/` and tokenizer only |
 | `control.json` | While a run with `control.enabled` is going: its [address](http.md) |
 | [`control.jsonl`](#controljsonl) | For every control command that took effect |
 | `tensorboard/` | With `logging.tensorboard` |

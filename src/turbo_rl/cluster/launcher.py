@@ -354,7 +354,7 @@ class ClusterTrainer:
         self.hub.call_all("set_learning_rate", [lr] * self.world)
 
     def save_pretrained(self, path) -> None:
-        """Write the final model from rank 0, with a LoRA adapter merged in."""
+        """Write the final model from rank 0, as `controller._save_final` does."""
         self.hub.call(0, "save_pretrained", str(Path(path).resolve())).result()
 
     def close(self) -> None:

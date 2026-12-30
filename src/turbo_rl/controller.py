@@ -16,6 +16,7 @@ import asyncio
 import json
 import math
 import random
+import shutil
 import subprocess
 import time
 import warnings
@@ -248,12 +249,25 @@ async def _run_step(scheduler, engine, step: int) -> tuple:
 
 
 def _save_final(trainer, path: Path) -> None:
-    """Save the full model, with the adapter merged in under LoRA. The trainer ends here."""
+    """Save the trained model. Under LoRA, the adapter goes to `adapter/` in peft's format and
+    the full model with the adapter merged in beside it; under QLoRA the adapter alone, since a
+    merge into 4-bit weights would round them. An earlier `path` is removed first, unless it is
+    the base model. The trainer ends here."""
     if hasattr(trainer, "save_pretrained"):  # cluster: a worker holds the model
         trainer.save_pretrained(path)
         return
+    # files of an earlier save with other settings would stay beside the new ones
+    if path.exists() and Path(trainer.cfg.model.name).resolve() != path.resolve():
+        shutil.rmtree(path)
     model = trainer.model
-    if hasattr(model, "merge_and_unload"):
+    if trainer.peft is not None:
+        base = trainer.cfg.model
+        lora = model.peft_config["default"]
+        lora.base_model_name_or_path, lora.revision = base.name, base.revision
+        # False: the default may query the hub to see whether the embeddings were resized
+        model.save_pretrained(path / "adapter", save_embedding_layers=False)
+        if base.quantize != "none":
+            return
         model = model.merge_and_unload()
     model.save_pretrained(path)
 
