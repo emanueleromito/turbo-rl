@@ -359,6 +359,39 @@ def test_resume_equals_uninterrupted(tmp_path, model_dir, monkeypatch, lora, tas
         assert sum(s["dropped_zero_groups"] for s in after) > 0
 
 
+def test_carryover_resume(tmp_path, model_dir, monkeypatch):
+    """Not compared with an uninterrupted run: a carry-over run is not repeatable."""
+    from turbo_rl import controller
+
+    path = _edit(_config(tmp_path, model_dir), "cr", mode="carryover", run={"steps": 5},
+                 model={"lora": {"enabled": True, "rank": 4, "alpha": 8}},
+                 rollout={"over_request": 2.0}, cluster={"checkpoint_every_steps": 2})
+    run = tmp_path / "runs" / "cr"
+    run_step = controller.CarryoverScheduler.run_step
+
+    async def killed(self, step, rec):
+        if step == 4:
+            raise RuntimeError("killed")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.CarryoverScheduler, "run_step", killed)
+    assert "killed" in str(runner.invoke(app, ["train", str(path)]).exception)
+    monkeypatch.setattr(controller.CarryoverScheduler, "run_step", run_step)
+    state = torch.load(run / "checkpoints" / "step_00000002.pt", weights_only=False)["scheduler"]
+    torch.save(state, tmp_path / "scheduler.pt")
+    torch.load(tmp_path / "scheduler.pt", weights_only=True)  # plain data only
+    res = runner.invoke(app, ["train", str(path), "--resume", str(run)], catch_exceptions=False)
+    assert res.exit_code == 0
+
+    steps = _lines(run / "steps.jsonl")
+    assert [s["step"] for s in steps] == [1, 2, 3, 4, 5]
+    assert [s["weight_version"] for s in steps] == [0, 1, 2, 3, 4]
+    # the saved answers are trained on first (how many there are depends on timing)
+    problems = [g[0]["problem"] for g in state["buffer"][:2]]
+    saved = [[p["task"], p["seed"], p["language"]] for p in problems]
+    assert steps[2]["prompts"][:len(saved)] == saved
+
+
 def test_samples(tmp_path, model_dir, monkeypatch):
     from turbo_rl import controller
 

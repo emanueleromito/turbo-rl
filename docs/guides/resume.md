@@ -26,8 +26,16 @@ long, `cluster.async_checkpoint: true` writes the file in the background.
 
 - **What is saved.** Weights, optimizer and learning rate schedule, the position in the training
   problems, the selector, the long queue and open prompts, random state, the step and the counters.
-- **Exactness.** A strict run resumes exactly. A carry-over run does not: answers that were waiting
-  are not in the checkpoint, and their prompts are generated again.
+  In carry-over mode also the scored answers waiting to be trained on.
+- **Exactness.** A strict run resumes exactly. A carry-over run does not:
+    - Answers still being written or scored at the save are lost. Their prompts are generated again
+      from the first token, with a new seed and the weights of the checkpoint.
+    - Which groups finish first depends on timing, so a carry-over run is not repeatable even
+      without a stop.
+    - On several GPUs a saved answer may be trained on another GPU than the one that wrote it.
+- **Changed settings.** Saved answers are not used, and their prompts are generated again, if they
+  are now older than `train.max_version_lag` allows, if `rollout.group_size` changed, or if the run
+  is resumed in strict mode.
 - **Crash while saving.** The file is written under a temporary name, then renamed, so a crash leaves
   the previous one whole.
 - **Restarts.** All workers are started again, not only the lost one. Each restart is listed in

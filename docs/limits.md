@@ -13,6 +13,7 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - GPU memory use and step time with a token budget per micro-batch (`train.micro_batch_tokens`).
 - Saving a QLoRA adapter from real 4-bit weights, and `turbo-rl eval` on it. The CPU tests stand in
   float weights for the 4-bit base and use the `hf` engine.
+- Resuming a carry-over run with its saved answers on the vLLM engine.
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`.
 
@@ -78,9 +79,11 @@ is left is rounding in the two forward passes, which code cannot remove.
   then are trained again. It does not wait for a machine to come back: on `ssh` or `slurm` the
   same hosts must still be reachable. A W&B run receives the repeated steps twice.
 - Checkpoints are stored on the run dir's disk only; S3 or GCS is not built.
-- A carry-over checkpoint does not hold the answers waiting in the buffer. After a resume their
-  prompts are generated again, so the run can differ from one that never stopped. Strict mode
-  resumes exactly.
+- A carry-over run does not resume exactly. Answers still being written or scored at the save are
+  lost, and their prompts are generated again from the first token, with a new seed and the weights
+  of the checkpoint. Which groups finish first depends on timing, so a carry-over run is not
+  repeatable even without a stop. On several GPUs a saved answer may be trained on another GPU than
+  the one that wrote it. Strict mode resumes exactly.
 - The control API changes keys from the next step on. Only `train.learning_rate` is kept in the
   checkpoint. After an automatic restart the changes stay in effect, also for the repeated steps
   that first ran before the change. Setting `run.steps` to a step already passed ends the run after the current step,

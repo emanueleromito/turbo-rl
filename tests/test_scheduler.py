@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
@@ -306,10 +307,16 @@ def _zero_every_third(group):
             r.reward = 0.0
 
 
-def _accounted(out, state, extra=()):
-    """Seeds trained, dropped and queued: each prompt exactly once, none lost."""
-    seen = [s for r in out for s in _seeds(r)] + [g[0].problem.seed for g in extra]
+def _saved_seeds(state, key):
+    """Seeds of the scored groups a carry-over state holds under `key`."""
+    return [g[0]["problem"]["seed"] for g in state.get(key, [])]
+
+
+def _accounted(out, state):
+    """Seeds trained, dropped, buffered and queued: each prompt exactly once, none lost."""
+    seen = [s for r in out for s in _seeds(r)]
     seen += [g[0].problem.seed for r in out for g in r.zero_groups]
+    seen += _saved_seeds(state, "buffer") + _saved_seeds(state, "zero")
     seen += [p["seed"] for p in state["queue"]]
     return len(seen) == len(set(seen)) and sorted(seen) == list(range(len(seen)))
 
@@ -370,14 +377,14 @@ def test_strict_refill_with_over_request_and_tail_fill(long_queue):
 def test_carryover_refill():
     engine = FakeEngine(lambda p: 2 + p.seed % 3, 24)
     cfg = _cfg("carryover", refill=True, over_request=1.5)
-    out, sched, state = _run(cfg, engine, FakeTrainer(), 5, cost={"step": 1},
-                             score=_zero_every_third)
+    out, _, state = _run(cfg, engine, FakeTrainer(), 5, cost={"step": 1},
+                         score=_zero_every_third)
     for r in out:
         assert len(r.groups) == 4 and all(g[0].problem.seed % 3 for g in r.groups)
     assert sum(len(r.zero_groups) for r in out) >= 5
     assert all(r.refill_groups == len(r.zero_groups) for r in out)
-    # dropped after the last batch was taken: they would go in the next step's record
-    assert _accounted(out, state, sched._zero)
+    # `zero`: dropped after the last batch was taken, they go in the next step's record
+    assert _accounted(out, state)
 
 
 # -- carry-over ------------------------------------------------------------------------------
@@ -397,7 +404,7 @@ def test_carryover_trains_while_decoding_and_requeues_stale_groups():
     assert sum(r.stale_groups for r in out) >= 1
     trained = [s for r in out for s in _seeds(r)]
     left = [p["seed"] for p in state["queue"]]
-    seen = trained + left
+    seen = trained + left + _saved_seeds(state, "buffer")
     assert len(set(seen)) == len(seen) and sorted(seen) == list(range(len(seen)))
     assert 0 in left
     assert all(len(v) <= 2 for v in engine.log)  # never more than two weight versions
@@ -501,6 +508,105 @@ def test_carryover_refills_during_the_update():
     # `calls` holds the end of each 3 s update
     first_end = trainer.calls[0][1]
     assert any(first_end - 3 < t < first_end for t in launches)
+
+
+# -- carry-over checkpoints ------------------------------------------------------------------
+
+def _save_between_steps(cfg, loop, problems):
+    """One step, then the state as a checkpoint takes it (no drain), and the trainer."""
+    # the first 12 prompts finish at once: 4 are trained on, the rest wait in the buffer
+    engine = FakeEngine(lambda p: 1 if p.seed < 12 else 50, 80)
+    trainer = FakeTrainer()
+
+    async def main():
+        sched = CarryoverScheduler(cfg, engine, trainer, problems, _score)
+        out = await sched.run_step(1, EventRecorder(clock=loop.time))
+        state = sched.state_dict()
+        await sched.drain()
+        return out, state
+
+    out, state = loop.run_until_complete(main())
+    return out, state, trainer
+
+
+def test_carryover_state_keeps_the_buffered_answers(tmp_path):
+    cfg = _cfg("carryover", over_request=3.0)
+    loop, problems, launched = VirtualLoop(), _problems(), []
+    loop.cost = {"step": 1}
+    try:
+        first, state, trainer = _save_between_steps(cfg, loop, problems)
+        torch.save(state, tmp_path / "s.pt")
+        state = torch.load(tmp_path / "s.pt", weights_only=True)
+        saved = copy.deepcopy(state["buffer"])
+        assert len(saved) == 8
+
+        engine = FakeEngine(lambda p: 2, 80)
+        engine.load_weights(trainer.version, {})
+        generate = engine.generate
+
+        async def spy(problem, *args, **kw):
+            launched.append(problem.seed)
+            return await generate(problem, *args, **kw)
+
+        engine.generate = spy
+
+        async def resume():
+            sched = CarryoverScheduler(cfg, engine, trainer, problems, _score)
+            sched.load_state_dict(state)
+            out = await sched.run_step(2, EventRecorder(clock=loop.time))
+            await sched.drain()
+            return out, sched.state_dict()
+
+        second, end = loop.run_until_complete(resume())
+    finally:
+        loop.close()
+    # trained first, as saved: token ids, logprobs, rewards and versions included
+    assert [[asdict(r) for r in g] for g in second.groups] == saved[:4]
+    assert all(r.version == 0 for g in second.groups for r in g)
+    assert launched and not set(launched) & set(_saved_seeds(state, "buffer"))
+    assert _accounted([first, second], end)
+
+
+def test_carryover_state_on_changed_settings():
+    cfg = _cfg("carryover", over_request=3.0)
+    loop = VirtualLoop()
+    loop.cost = {"step": 1}
+    try:
+        _, state, trainer = _save_between_steps(cfg, loop, _problems())
+    finally:
+        loop.close()
+    buffered = _saved_seeds(state, "buffer")
+    queued = [p["seed"] for p in state["queue"]]
+    assert buffered and queued and not set(buffered) & set(queued)
+
+    def load(cls, cfg, state):
+        sched = cls(cfg, FakeEngine(lambda p: 1, 80), trainer, _problems(), _score)
+        sched.load_state_dict(state)
+        sched.close()
+        return sched
+
+    old = cfg.model_copy(deep=True)
+    old.train.max_version_lag = 0
+    size = cfg.model_copy(deep=True)
+    size.rollout.group_size = 2
+    for changed, cls in ((old, CarryoverScheduler), (size, CarryoverScheduler),
+                         (_cfg(), StrictScheduler)):
+        sched = load(cls, changed, state)
+        assert [p.seed for p in sched.queue] == buffered + queued and not sched.open
+    # a state saved without the buffered groups
+    plain = {"queue": state["queue"], "next_gid": state["next_gid"]}
+    sched = load(CarryoverScheduler, cfg, plain)
+    assert [p.seed for p in sched.queue] == queued and len(sched.buffer) == 0
+
+
+def test_carryover_state_after_drain_holds_no_cut_off_answer():
+    cfg = _cfg("carryover", over_request=3.0, refill=True)
+    engine = FakeEngine(lambda p: 1 if p.seed < 12 else 50, 80)
+    _, _, state = _run(cfg, engine, FakeTrainer(), 1, cost={"step": 3},
+                       score=_zero_every_third)
+    assert engine.cancelled and state["buffer"]
+    saved = state["buffer"] + state["zero"]
+    assert all(r["finish_reason"] == "stop" for g in saved for r in g)
 
 
 # -- real trainer ----------------------------------------------------------------------------
