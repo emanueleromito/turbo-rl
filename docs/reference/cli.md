@@ -21,15 +21,25 @@ Prints the run directory when it is done.
 ## turbo-rl report
 
 ```bash
-turbo-rl report RUN_DIR... [--target REWARD]
+turbo-rl report RUN_DIR... [--target REWARD] [--html FILE]
 ```
 
 One row per run, columns separated by tabs.
 
 | Argument | Meaning |
 |---|---|
-| `RUN_DIR...` | One or more finished runs |
+| `RUN_DIR...` | One or more finished runs. With `--html`, also runs still going or failed |
 | `--target REWARD` | Fill `time_to_target_s`: training seconds until the 20-step mean reward first reached this |
+| `--html FILE` | Write one HTML file with the table and curves, and print `wrote FILE` instead of the rows |
+
+The HTML file has the same table, then a line chart over the steps for each of `reward_mean`, each
+evaluation split, `zero_variance_share`, `truncated_share`, `completion_tokens_mean`, `loss`,
+`grad_norm`, `agreement_gap`, `step_time_s`, `tokens_per_s` and `slot_fill`
+([fields](files.md#stepsjsonl)). A metric that no run has is left out. A run without
+`summary.json` shows `-` in the table. A line has at most 500 points: of a longer run, every k-th
+step and the last are drawn. Empty, NaN and infinite values leave a gap. Rows that `turbo-rl eval`
+added to `eval.jsonl` are not drawn. Runs in directories of the same name are told apart by `(2)`,
+`(3)` and so on.
 
 Columns: `run`, `steps`, `wall_clock_s`, `gpu_hours`, `step_time_mean_s`, `generate`, `train`,
 `sync`, `idle`, `slot_fill_mean`, `bubble_ratio_mean`, `tokens_per_s`, `reward_mean_last20`,

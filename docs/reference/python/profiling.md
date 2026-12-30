@@ -14,6 +14,10 @@ Where the GPU time goes, and where the numbers are sent.
 
 ::: turbo_rl.profiler.summary
 
+## report
+
+::: turbo_rl.report
+
 ## loggers
 
 ::: turbo_rl.loggers

@@ -21,7 +21,7 @@ Everything you can call, set or read. To learn turbo-rl, start with the [guides]
 | [Trainer and loss](python/trainer.md) | `trainer.ddp`, `trainer.loss` |
 | [Scheduling](python/scheduling.md) | `scheduler`, `selector`, `buffer` |
 | [Cluster](python/cluster.md) | `cluster.launcher`, `cluster.worker`, `cluster.transport`, `cluster.checkpoint`, `cluster.remote` |
-| [Profiling and logging](python/profiling.md) | `profiler.events`, `profiler.nvml`, `profiler.summary`, `loggers`, `wandb_log`, `heartbeat` |
+| [Profiling and logging](python/profiling.md) | `profiler.events`, `profiler.nvml`, `profiler.summary`, `report`, `loggers`, `wandb_log`, `heartbeat` |
 
 Most people only need two things from Python: [`Problem`](python/tasks.md#turbo_rl.tasks.base.Problem),
 to write their own tasks, and [`train`](python/run.md#turbo_rl.controller.train), to start a run from

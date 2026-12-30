@@ -11,6 +11,7 @@ import typer
 from turbo_rl.config import load_config
 from turbo_rl.profiler.nvml import NvmlSampler
 from turbo_rl.profiler.summary import profile_summary, write_json
+from turbo_rl.report import page, runs_html, table
 
 app = typer.Typer(add_completion=False, help="Train language models with GRPO.")
 
@@ -115,46 +116,27 @@ def ctl(
         raise typer.Exit(1)
 
 
-def _time_to_target(run_dir: Path, target: float) -> float | None:
-    """Seconds until the 20-step mean training reward first reaches `target`."""
-    lines = (run_dir / "steps.jsonl").read_text(encoding="utf-8").splitlines()
-    steps = [json.loads(line) for line in lines if line.strip()]
-    elapsed = 0.0
-    for i, s in enumerate(steps):
-        elapsed += s["step_time_s"]
-        window = [x["reward_mean"] for x in steps[max(0, i - 19) : i + 1]]
-        if i >= 19 and sum(window) / len(window) >= target:
-            return elapsed
-    return None
-
-
-def _fmt(v) -> str:
-    return "-" if v is None else f"{v:.4g}" if isinstance(v, float) else str(v)
-
-
 @app.command()
 def report(
     run_dirs: list[Path],
     target: float = typer.Option(None, help="Reward for the time-to-target column."),
+    html: Path = typer.Option(None, "--html", metavar="FILE",
+                              help="Write an HTML page with the table and curves instead."),
 ) -> None:
-    """Print the summary table for one or more runs."""
-    cols = ["steps", "wall_clock_s", "gpu_hours", "step_time_mean_s", "generate", "train",
-            "sync", "idle", "slot_fill_mean", "bubble_ratio_mean", "tokens_per_s",
-            "reward_mean_last20", "agreement_check_gap", "time_to_target_s"]
-    rows = []
-    for d in run_dirs:
-        s = json.loads((d / "summary.json").read_text(encoding="utf-8"))
-        split = s.get("gpu_time_split_pct") or {}
-        row = {"run": d.name, **{k: s.get(k) for k in cols}, **split}
-        row["time_to_target_s"] = _time_to_target(d, target) if target is not None else None
-        evals = s.get("eval_accuracy") or {}
-        if evals:
-            row.update({f"eval:{k}": v for k, v in evals[max(evals, key=int)].items()})
-        rows.append(row)
-    keys = ["run", *cols, *sorted({k for r in rows for k in r if k.startswith("eval:")})]
+    """Print the summary table for one or more runs, or write it with curves to an HTML file."""
+    if html is not None:
+        for d in run_dirs:
+            if not d.is_dir():
+                typer.echo(f"turbo-rl report: no directory {d}", err=True)
+                raise typer.Exit(1)
+        body = runs_html(run_dirs, target)
+        html.write_text(page("turbo-rl report", body), encoding="utf-8")
+        typer.echo(f"wrote {html}")
+        return
+    keys, rows = table(run_dirs, [d.name for d in run_dirs], target)
     typer.echo("\t".join(keys))
     for r in rows:
-        typer.echo("\t".join(_fmt(r.get(k)) for k in keys))
+        typer.echo("\t".join(r))
 
 
 @app.command()

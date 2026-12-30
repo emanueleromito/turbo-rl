@@ -11,7 +11,18 @@ To read the answers themselves, for example to find out why a score is 0, set
 `logging.sample_groups` (training) or `logging.sample_eval_problems` (evaluation). The answers and
 their rewards go to [`samples.jsonl`](../reference/files.md#samplesjsonl).
 
-For curves, send the same numbers to TensorBoard, Weights & Biases, MLflow or SwanLab. The first
+For curves without a tracker, write them to one HTML file and open it in a browser:
+
+```bash
+turbo-rl report runs/strict runs/my_run --html report.html
+```
+
+It holds the [summary table](../reference/cli.md#turbo-rl-report) and one chart per metric, with one
+line per run. It uses no JavaScript and loads nothing from elsewhere, so you can copy it to another
+machine. A run that is still going can be included. The page does not update by itself: run the
+command again.
+
+For curves in a tracker, send the same numbers to TensorBoard, Weights & Biases, MLflow or SwanLab. The first
 three are extras to install, for example `uv pip install -e ".[tensorboard]"`. SwanLab has no
 extra: `pip install swanlab`. Set this in `my_run.yaml`:
 
