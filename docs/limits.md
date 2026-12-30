@@ -19,6 +19,8 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`.
 - Ray (`cluster.launcher: ray`). It is tested with a fake module only, not with a real Ray cluster.
+- `turbo-rl worker --gpu all` on real GPUs. It is tested with a faked GPU count and workers on the
+  CPU.
 - Waiting for a real machine that went away (`cluster.restart_wait_seconds`).
 - Copying checkpoints to a real S3 or GCS bucket and resuming from it (`cluster.checkpoint_url`).
   The tests use fsspec's `memory://` filesystem, so neither `s3fs` nor `gcsfs` has been run, and

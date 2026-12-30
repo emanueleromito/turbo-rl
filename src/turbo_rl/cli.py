@@ -75,12 +75,22 @@ def eval_(run_dir: Path) -> None:
 @app.command()
 def worker(
     controller: str = typer.Option(..., help="Controller address, <host:port>."),
-    gpu: int = typer.Option(..., help="Index of the GPU this worker uses."),
+    gpu: str = typer.Option(..., help="Index of the GPU this worker uses, or all for one "
+                                      "worker per visible GPU."),
+    wait: float = typer.Option(30.0, min=0, metavar="SECONDS",
+                               help="How long to wait for the controller's first message."),
 ) -> None:
-    """Run one worker of a multi-GPU run. The run's token is read from TURBO_RL_TOKEN."""
-    from turbo_rl.cluster.worker import run_worker
+    """Run the workers of a multi-GPU run. The run's token is read from TURBO_RL_TOKEN."""
+    from turbo_rl.cluster.worker import run_all_workers, run_worker
 
-    run_worker(controller, gpu)
+    if gpu == "all":
+        raise typer.Exit(run_all_workers(controller, wait))
+    try:
+        index = int(gpu)
+    except ValueError:
+        raise typer.BadParameter(f"expected a GPU index or all, got {gpu!r}",
+                                 param_hint="--gpu") from None
+    run_worker(controller, index, wait)
 
 
 @app.command()

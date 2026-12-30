@@ -118,12 +118,22 @@ Writes `gpu.jsonl` and `summary.json`, and exits with the command's own exit cod
 ## turbo-rl worker
 
 ```bash
-turbo-rl worker --controller HOST:PORT --gpu INDEX
+turbo-rl worker --controller HOST:PORT --gpu INDEX|all [--wait SECONDS]
 ```
 
-Run one worker of a run on several GPUs. The launchers `local`, `ssh`, `slurm` and `ray` call this for you;
+Run the workers of a run on several GPUs. The launchers `local`, `ssh`, `slurm` and `ray` call this for you;
 with `external` you [start it yourself](../guides/multi-machine.md#anything-else). The token is read
 from `TURBO_RL_TOKEN`.
+
+| Argument | Meaning |
+|---|---|
+| `--controller HOST:PORT` | Address of the controller |
+| `--gpu INDEX` | Run one worker on this GPU, counted among the visible ones |
+| `--gpu all` | Start one worker process per visible GPU (at least one) and wait for them |
+| `--wait SECONDS` | How long to wait for the controller's first message. Default: 30. After it, a worker exits when the controller is silent for 30 s |
+
+With `--gpu all` the exit code is 0 when all workers ended with 0. When one fails, the others are
+stopped and the command exits with its code.
 
 ## Environment variables
 

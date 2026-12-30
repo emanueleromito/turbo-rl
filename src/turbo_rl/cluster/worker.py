@@ -11,7 +11,9 @@ import asyncio
 import json
 import math
 import os
+import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -19,7 +21,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from turbo_rl.cluster.transport import Link, local_ip, split_address
+from turbo_rl.cluster.transport import TIMEOUT_S, Link, local_ip, split_address
 
 STATUS_PERIOD_S = 0.1
 STOP_GRACE_S = 10.0
@@ -97,8 +99,8 @@ class EventLog:
 class Worker:
     """The worker process: runs the operations the controller asks for."""
 
-    def __init__(self, address: str, gpu: int, token: str) -> None:
-        self.address, self.gpu, self.token = address, gpu, token
+    def __init__(self, address: str, gpu: int, token: str, wait_s: float = TIMEOUT_S) -> None:
+        self.address, self.gpu, self.token, self.wait_s = address, gpu, token, wait_s
         self.engine = self.trainer = self.pool = None
         self.groups: set[int] = set()
 
@@ -111,7 +113,7 @@ class Worker:
         info = {"host": socket.gethostname(), "ip": local_ip(controller), "gpu": self.gpu,
                 "pid": os.getpid(), "free_port": _free_port()}
         self.link = Link(self.address, self.token, info, self._on_call, self._on_lost,
-                         self._on_stop)
+                         self._on_stop, start_timeout_s=self.wait_s)
         while not self.stopped.is_set():
             if self.engine is not None:
                 self._send_status()
@@ -262,10 +264,57 @@ class Worker:
         _save_final(self.trainer, Path(path))
 
 
-def run_worker(address: str, gpu: int) -> None:
-    """Run one worker until the controller stops it. This is what `turbo-rl worker` calls."""
+_NO_TOKEN = "TURBO_RL_TOKEN is not set: it must hold the controller's run token"
+
+
+def run_worker(address: str, gpu: int, wait_s: float = TIMEOUT_S) -> None:
+    """Run one worker until the controller stops it. This is what `turbo-rl worker` calls.
+    `wait_s` is how long to wait for the controller's first message."""
     token = os.environ.pop("TURBO_RL_TOKEN", None)
     if not token:
-        raise RuntimeError("TURBO_RL_TOKEN is not set: it must hold the controller's run token")
+        raise RuntimeError(_NO_TOKEN)
     _select_gpu(gpu)
-    asyncio.run(Worker(address, gpu, token).run())
+    asyncio.run(Worker(address, gpu, token, wait_s).run())
+
+
+def run_all_workers(address: str, wait_s: float = TIMEOUT_S) -> int:
+    """Run one worker process per visible GPU (at least one) and wait for them. This is what
+    `turbo-rl worker --gpu all` calls. Returns 0 when all ended with 0; when one fails, stops the
+    others and returns its exit code. This process loads no model and creates no CUDA context."""
+    import torch
+
+    from turbo_rl.cluster import launcher
+
+    if not os.environ.get("TURBO_RL_TOKEN"):  # the children inherit it
+        raise RuntimeError(_NO_TOKEN)
+
+    def terminated(signum, frame) -> None:  # without this, SIGTERM leaves the children running
+        sys.exit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, terminated)
+    procs: list[subprocess.Popen] = []
+    try:
+        for gpu in range(torch.cuda.device_count() or 1):
+            argv = launcher.worker_command(address, gpu, wait_s)
+            procs.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL))
+        while True:
+            codes = [p.poll() for p in procs]
+            for gpu, code in enumerate(codes):
+                if code:
+                    print(f"turbo-rl worker: the worker for gpu {gpu} exited with code {code}; "
+                          "stopping the others", file=sys.stderr, flush=True)
+                    return code if code > 0 else 128 - code  # negative: ended by a signal
+            if None not in codes:
+                return 0
+            time.sleep(STATUS_PERIOD_S)
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.terminate()
+        for p in procs:
+            try:
+                p.wait(STOP_GRACE_S)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        signal.signal(signal.SIGTERM, previous)

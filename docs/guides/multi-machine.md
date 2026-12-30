@@ -62,11 +62,15 @@ cluster:
 ```
 
 Put the same secret in `TURBO_RL_TOKEN` on every machine. Run `turbo-rl train` on one machine and,
-on every machine, once per GPU:
+on every machine, one command:
 
 ```bash
-turbo-rl worker --controller <host>:<port> --gpu <i>
+turbo-rl worker --controller <host>:<port> --gpu all --wait 600
 ```
+
+It starts one worker per visible GPU. `--wait` is how long the workers wait for the controller to
+answer (30 s by default), so they can be started before it listens. The host name must already
+resolve when they start. To start the workers one by one, give `--gpu` a GPU index.
 
 ## In detail
 

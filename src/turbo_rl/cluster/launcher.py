@@ -32,10 +32,11 @@ STOP_TIMEOUT_S = 15.0
 
 # -- command lines ---------------------------------------------------------------------------
 
-def worker_command(address: str, gpu: int | str) -> list[str]:
+def worker_command(address: str, gpu: int | str, wait_s: float | None = None) -> list[str]:
     """The command line that starts one worker."""
-    return [sys.executable, "-m", "turbo_rl.cli", "worker", "--controller", address,
+    argv = [sys.executable, "-m", "turbo_rl.cli", "worker", "--controller", address,
             "--gpu", str(gpu)]
+    return argv if wait_s is None else [*argv, "--wait", str(wait_s)]
 
 
 def ssh_command(host: str, argv: list[str]) -> list[str]:
