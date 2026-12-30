@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import time
@@ -138,6 +139,27 @@ def report(
     typer.echo("\t".join(keys))
     for r in rows:
         typer.echo("\t".join(r))
+
+
+@app.command()
+def dashboard(
+    runs_dir: Path,
+    port: int = typer.Option(0, min=0, max=65535, help="Port on 127.0.0.1, 0 = any free one."),
+) -> None:
+    """Serve a read-only live page of the runs under RUNS_DIR, on this machine only."""
+    from turbo_rl.dashboard import Dashboard
+
+    if not runs_dir.is_dir():
+        typer.echo(f"turbo-rl dashboard: no directory {runs_dir}", err=True)
+        raise typer.Exit(1)
+    try:
+        server = Dashboard(runs_dir, port)
+    except OSError as e:
+        typer.echo(f"turbo-rl dashboard: cannot listen on port {port}: {e}", err=True)
+        raise typer.Exit(1) from None
+    with server, contextlib.suppress(KeyboardInterrupt):
+        typer.echo(server.url)
+        server.serve_forever()
 
 
 @app.command()

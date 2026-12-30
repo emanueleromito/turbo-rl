@@ -193,12 +193,13 @@ def curve(title: str, series: dict[str, list[tuple]]) -> str:
     return "\n".join(out)
 
 
-def page(title: str, body: str) -> str:
-    """A whole HTML document. `title` is escaped, `body` is HTML and goes in as it is."""
+def page(title: str, body: str, head: str = "") -> str:
+    """A whole HTML document. `title` is escaped, `body` and `head` (more elements for <head>)
+    are HTML and go in as they are."""
     return (
         '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"<title>{_esc(title)}</title>\n<style>{_CSS}</style>\n</head>\n"
+        f"{head}<title>{_esc(title)}</title>\n<style>{_CSS}</style>\n</head>\n"
         f"<body>\n<h1>{_esc(title)}</h1>\n{body}\n</body>\n</html>\n"
     )
 
@@ -305,10 +306,10 @@ def _newest_first(rows: list[dict]) -> list[dict]:
                   reverse=True)
 
 
-def samples_html(rows: list[dict]) -> str:
+def samples_html(rows: list[dict], limit: int | None = None) -> str:
     """The lines of samples.jsonl, newest step first, after a legend for the token colours if
-    one of them has tokens."""
-    rows = _newest_first(rows)
+    one of them has tokens. `limit` keeps only that many of the newest."""
+    rows = _newest_first(rows)[:limit]
     out = []
     if any(_tokens_of(r) for r in rows):
         keys = " ".join(f'<span class="p{i}">{escape(label)}</span>'

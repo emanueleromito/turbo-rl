@@ -50,10 +50,6 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 - Speculative decoding with an n-gram drafter built from recent rollouts. Only vLLM's own drafter
   is wired in (`rollout.speculative_ngram_tokens`), and it sees only the request's own text.
 
-**Operations**
-
-- A dashboard with a token trace viewer (verl, prime-rl).
-
 ## Not planned
 
 - **Several LoRA adapters trained at once** (OpenRLHF, TRL, SkyRL). One adapter per language would
@@ -80,6 +76,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | W&B, TensorBoard, MLflow and SwanLab logging | [Follow a run](guides/logging.md) |
 | Static HTML report with curves for one or more runs | [Follow a run](guides/logging.md) |
 | Sampled answers and token probabilities in the HTML report | [Follow a run](guides/logging.md) |
+| Read-only live dashboard on the local machine | [Follow a run](guides/logging.md#watch-runs-in-a-browser) |
 | Sample of training and eval answers with their rewards | [Run files](reference/files.md#samplesjsonl) |
 | Tokens and log-probs of the sampled answers | [Run files](reference/files.md#samplesjsonl) |
 | Entropy estimate of the sampled answers in every step | [Run files](reference/files.md#stepsjsonl) |

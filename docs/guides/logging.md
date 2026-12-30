@@ -22,13 +22,35 @@ turbo-rl report runs/strict runs/my_run --html report.html
 It holds the [summary table](../reference/cli.md#turbo-rl-report) and one chart per metric, with one
 line per run. It uses no JavaScript and loads nothing from elsewhere, so you can copy it to another
 machine. A run that is still going can be included. The page does not update by itself: run the
-command again.
+command again, or use the [dashboard](#watch-runs-in-a-browser).
 
 A run with `samples.jsonl` also gets a "Sampled answers" section: its newest 20 answers, newest step
 first (`--samples N` changes the number, 0 leaves the section out). Click an answer to open it. With
 `logging.sample_tokens: true`, the background of a token is stronger the less probable the token
 was, and pointing at it shows the probability. The page then holds the answer texts: check them
 before you share it.
+
+## Watch runs in a browser
+
+```bash
+turbo-rl dashboard runs
+```
+
+Open the printed address to see each run's last step and reward, and whether it finished; each run
+has a page of curves and one of sampled answers. All but the answers page reload every 10 seconds.
+The dashboard only reads files: to pause or change a run, use [`turbo-rl ctl`](control.md).
+
+From another machine, start it with a fixed port and forward that port over SSH:
+
+```bash
+turbo-rl dashboard runs --port 8765          # on the training machine
+ssh -L 8765:127.0.0.1:8765 user@host         # on yours, then open the printed address
+```
+
+A browser sends a cookie for 127.0.0.1 to every server on that host, on any port, so do not use the
+same browser for local servers that you do not trust.
+
+## Trackers
 
 For curves in a tracker, send the same numbers to TensorBoard, Weights & Biases, MLflow or SwanLab. The first
 three are extras to install, for example `uv pip install -e ".[tensorboard]"`. SwanLab has no
@@ -60,6 +82,8 @@ SwanLab writes its own files under `swanlab/` in the run directory. It has the s
 A resumed run continues the same W&B, MLflow and SwanLab runs. Their ids are kept in `wandb_id.txt`,
 `mlflow_id.txt` and `swanlab_id.txt` in the run directory. A new run (without `--resume`, or with
 `--resume auto` and no checkpoint file) gets new ones, also when its directory was used before.
+
+## What to look at
 
 What to look at first:
 

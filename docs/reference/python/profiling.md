@@ -18,6 +18,10 @@ Where the GPU time goes, and where the numbers are sent.
 
 ::: turbo_rl.report
 
+## dashboard
+
+::: turbo_rl.dashboard
+
 ## loggers
 
 ::: turbo_rl.loggers

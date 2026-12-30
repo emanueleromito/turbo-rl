@@ -57,6 +57,17 @@ Columns: `run`, `steps`, `wall_clock_s`, `gpu_hours`, `step_time_mean_s`, `gener
 `agreement_check_gap`, `time_to_target_s`, then one `eval:<split>` column per evaluation split, from
 the last evaluation. They are explained under [Run files](files.md#summaryjson).
 
+## turbo-rl dashboard
+
+```bash
+turbo-rl dashboard RUNS_DIR [--port N]
+```
+
+Serve a read-only web page of the runs directly under `RUNS_DIR`, on 127.0.0.1 only, until Ctrl+C
+([guide](../guides/logging.md#watch-runs-in-a-browser)). `--port` defaults to 0, any free port.
+It prints the address with a token made at this start (`TURBO_RL_TOKEN` is not used). Only GET is
+served, and a request without the token or its cookie gets 401.
+
 ## turbo-rl eval
 
 ```bash
