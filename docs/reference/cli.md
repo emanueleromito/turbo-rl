@@ -98,5 +98,6 @@ from `TURBO_RL_TOKEN`.
 | Variable | Meaning |
 |---|---|
 | `CUDA_VISIBLE_DEVICES` | The GPUs a run may use |
+| `TURBO_RL_HEARTBEAT_URL` | An `http://` or `https://` address to request while a run makes progress ([details](../guides/logging.md#be-told-when-a-run-stops)). Unset: no request |
 | `TURBO_RL_TOKEN` | Secret for the control API and for `cluster.launcher: external`. Set the same value on every side |
 | `TURBO_RL_VLLM_ANY_VERSION` | `1`: start on a vLLM version other than the pinned one. The internal paths are still checked |

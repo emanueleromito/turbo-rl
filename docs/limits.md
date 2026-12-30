@@ -22,6 +22,8 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
   upload and download time are not measured.
 - SwanLab logging (`logging.swanlab`). It is tested with a fake module only, not with the real
   package or service.
+- The heartbeat (`TURBO_RL_HEARTBEAT_URL`). It is tested against a local server only, over HTTP, not
+  with a monitoring service.
 
 ## Speed
 

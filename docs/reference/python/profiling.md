@@ -21,3 +21,7 @@ Where the GPU time goes, and where the numbers are sent.
 ## wandb_log
 
 ::: turbo_rl.wandb_log
+
+## heartbeat
+
+::: turbo_rl.heartbeat

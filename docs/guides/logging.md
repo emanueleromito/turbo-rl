@@ -55,4 +55,28 @@ What to look at first:
 To also get MFU, the share of the GPU's peak speed you are using, set `logging.gpu_peak_tflops` to
 the figure on your GPU's datasheet for the dtype you train in.
 
+## Be told when a run stops
+
+A run that hangs, or whose machine dies, sends nothing. Uptime and cron monitoring services give you
+an address and alert when it has not been requested for a while. Set that address before the run:
+
+```bash
+export TURBO_RL_HEARTBEAT_URL=https://monitor.example.com/ping/your-id
+```
+
+turbo-rl then sends a GET to it after the agreement check at the start, after each step and each
+evaluation, and while the run is paused through the [control API](control.md). The pings follow the
+run's progress, so a hung step stops them. They are at least 30 seconds apart.
+
+- Set the service's limit above your longest step plus evaluation, plus those 30 seconds and the
+  time to save a checkpoint.
+- Nothing is sent during start-up, also during the start-up after a worker restart.
+- The pings also stop when a run finishes or is stopped, so the service alerts then too unless you
+  pause its check.
+- The request has no body and adds nothing to the address. Its User-Agent is `turbo-rl`.
+- The address is a secret, so it is not a config key and is not written to the run directory. It
+  must start with `http://` or `https://`; a user name and password in it are not supported.
+- A failed request does not stop the run. The first failure gives a warning without the address. A
+  request times out after 10 seconds without a reply.
+
 Next: [checkpoints and restarts](resume.md).

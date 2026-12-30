@@ -10,7 +10,8 @@ Checkpoints hold named states (trainer, sampler, selector, scheduler, rng); a ne
 its own name. A lost worker raises WorkerLost; with `cluster.max_restarts` the run relaunches the
 workers and goes on from the last checkpoint, trying the start again for up to
 `cluster.restart_wait_seconds`. With `control.enabled`, commands from the control API
-(control.py) apply between steps.
+(control.py) apply between steps. With `TURBO_RL_HEARTBEAT_URL`, a monitoring address is
+requested as the run makes progress (heartbeat.py).
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from turbo_rl.cluster.remote import RemoteRun
 from turbo_rl.cluster.transport import WorkerLost
 from turbo_rl.control import Control, check_token
 from turbo_rl.eval import eval_sets, evaluate, sample_record, split_means
+from turbo_rl.heartbeat import Heartbeat, url_from_env
 from turbo_rl.loggers import check_available, make_logger
 from turbo_rl.profiler.events import EventRecorder
 from turbo_rl.profiler.nvml import NvmlSampler
@@ -62,6 +64,7 @@ def make_remote(cfg) -> RemoteRun | None:
 def check_implemented(cfg) -> None:
     """Fail at start for settings that cannot run."""
     check_available(cfg)
+    url_from_env()  # a bad heartbeat address fails here
     if cfg.control.enabled:
         check_token()
     if cfg.cluster.keep_checkpoints < 1:
@@ -325,7 +328,8 @@ def _apply(cfg, trainer, changes: dict) -> None:
             trainer.set_learning_rate(value)
 
 
-async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bool) -> bool:
+async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bool,
+                         heartbeat: Heartbeat) -> bool:
     """Apply the control commands that came in during the step; hold here while paused.
     Returns whether a checkpoint of `step` exists now."""
     control.step = step
@@ -347,13 +351,15 @@ async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bo
         if not paused:
             paused = True
             control.log(step, "pause")
+        heartbeat.beat()  # a paused run is alive
         await asyncio.sleep(PAUSE_POLL_S)
 
 
 async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=None,
                  control=None, restarts=(), started: list | None = None,
-                 remote: RemoteRun | None = None) -> dict:
+                 remote: RemoteRun | None = None, heartbeat: Heartbeat | None = None) -> dict:
     """One attempt of the run. `started` gets an entry each time the workers come up."""
+    heartbeat = heartbeat or Heartbeat(None)
     source = make_source(cfg)
     tasks = train_tasks(cfg, source)
     seed = cfg.tasks.problem_seed if cfg.tasks.problem_seed is not None else cfg.run.seed
@@ -386,6 +392,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             engine.load_weights(trainer.version, trainer.weights())
         start_gap = await agreement_check(cfg, engine, trainer, iter(make_sampler()),
                                           resumed=saved is not None)
+        heartbeat.beat()
         startup_s = time.monotonic() - t_start - (saved["elapsed_s"] if saved else 0)
 
         def counters() -> dict:
@@ -435,6 +442,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             evals[step] = split_means(rows)
             if log:
                 log.eval(step, evals[step])
+            heartbeat.beat()
 
         if cfg.eval.at_start and not saved:
             await run_eval(0)
@@ -454,6 +462,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
                                        for grp in sampled for r in grp])
             if log:
                 log.step(records[-1])
+            heartbeat.beat()
             last = step == cfg.run.steps
             if last and cfg.mode == "carryover":
                 await scheduler.drain()
@@ -463,7 +472,8 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             if done:
                 checkpoint(step)
             if control:
-                done = await _between_steps(control, cfg, trainer, step, checkpoint, done)
+                done = await _between_steps(control, cfg, trainer, step, checkpoint, done,
+                                            heartbeat)
                 if control.stop:
                     if not done:
                         checkpoint(step)
@@ -553,12 +563,13 @@ def train(cfg, resume=None) -> Path:
     nvml = NvmlSampler(run_dir / "gpu.jsonl")
     nvml.start(elapsed)
     restarts, started = [], []
+    heartbeat = Heartbeat(url_from_env())  # one for all attempts: it warns once per run
     try:
         control = Control(cfg, run_dir) if cfg.control.enabled else None
         while True:
             try:
                 out = asyncio.run(_train(cfg, run_dir, t_start, saved, log, control,
-                                         restarts, started, remote))
+                                         restarts, started, remote, heartbeat))
                 break
             except WorkerLost as e:
                 # gave_up: the last try of a wait, already counted in this restart
@@ -577,6 +588,7 @@ def train(cfg, resume=None) -> Path:
         raise
     finally:
         samples = nvml.stop()
+        heartbeat.close()
         if control:
             control.close()
     wall = time.monotonic() - t_start
