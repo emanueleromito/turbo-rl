@@ -122,6 +122,7 @@ def report(
     target: float = typer.Option(None, help="Reward for the time-to-target column."),
     html: Path = typer.Option(None, "--html", metavar="FILE",
                               help="Write an HTML page with the table and curves instead."),
+    samples: int = typer.Option(20, min=0, help="With --html: sampled answers per run, 0 = none."),
 ) -> None:
     """Print the summary table for one or more runs, or write it with curves to an HTML file."""
     if html is not None:
@@ -129,7 +130,7 @@ def report(
             if not d.is_dir():
                 typer.echo(f"turbo-rl report: no directory {d}", err=True)
                 raise typer.Exit(1)
-        body = runs_html(run_dirs, target)
+        body = runs_html(run_dirs, target, samples)
         html.write_text(page("turbo-rl report", body), encoding="utf-8")
         typer.echo(f"wrote {html}")
         return

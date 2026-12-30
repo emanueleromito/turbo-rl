@@ -1,4 +1,5 @@
-"""The `turbo-rl report` table, and a static HTML page with curves for one or more runs.
+"""The `turbo-rl report` table, and a static HTML page with curves and sampled answers for one or
+more runs.
 
 Reading (`read_jsonl`, `table`), drawing (`curve`) and the page around them (`page`) are kept
 apart. The page needs no JavaScript and loads nothing from elsewhere.
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import unicodedata
 from html import escape
 from pathlib import Path
 
@@ -18,6 +20,9 @@ STEP_METRICS = ["reward_mean", "zero_variance_share", "truncated_share",
                 "completion_tokens_mean", "loss", "grad_norm", "agreement_gap", "step_time_s",
                 "tokens_per_s", "slot_fill"]
 MAX_POINTS = 500
+MAX_TOKENS, MAX_CHARS = 4000, 20000  # shown of one sampled answer
+_P_BOUNDS = (0.9, 0.5, 0.2, 0.05)  # a token below the first i of these gets the CSS class p{i}
+_P_LABELS = ("0.9 or more", "0.5 to 0.9", "0.2 to 0.5", "0.05 to 0.2", "below 0.05")
 _COLOURS = ["#1f77b4", "#e6750e", "#2ca02c", "#d62728", "#9467bd", "#a8705f", "#d357ab",
             "#159eae"]
 _DASHES = ["none", "7 3", "2 3", "9 3 2 3"]  # the next one each time the colours start again
@@ -29,6 +34,15 @@ table { border-collapse: collapse; }
 th, td { border: 1px solid #8888; padding: 0.3em 0.6em; text-align: right; }
 svg { display: block; max-width: 100%; height: auto; overflow: visible; }
 svg text { fill: currentColor; font-size: 12px; }
+summary { cursor: pointer; margin: 0.3em 0; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #8888; padding: 0.6em; }
+.p1 { background: rgba(230, 117, 14, 0.15); }
+.p2 { background: rgba(230, 117, 14, 0.3); }
+.p3 { background: rgba(230, 117, 14, 0.5); }
+.p4 { background: rgba(230, 117, 14, 0.7); }
+.legend span { border: 1px solid #8888; padding: 0 0.3em; }
+.note, .cut { font-style: italic; }
+.cut { color: #d62728; font-weight: bold; }
 @media (prefers-color-scheme: dark) { body { background: #161616; color: #e6e6e6; } }
 """
 
@@ -205,8 +219,108 @@ def _eval_points(rows: list[dict]) -> dict[str, list[tuple]]:
     return out
 
 
-def runs_html(run_dirs: list[Path], target: float | None = None) -> str:
-    """The body of the report: the summary table, then one chart per metric that a run has."""
+def _keep_space(text: str) -> str:
+    """Escaped text for an element with `white-space: pre-wrap`: unlike `_esc`, line breaks,
+    tabs and every kind of space stay."""
+    clean = "".join(c if c in "\n\r\t" or unicodedata.category(c) not in ("Cc", "Cs") else "\ufffd"
+                    for c in text)
+    # a written \r would be read back as a line break of its own
+    return escape(clean).replace("\r", "&#13;")
+
+
+def _token_span(text: str, logprob) -> str:
+    if not isinstance(logprob, (int, float)) or math.isnan(logprob):
+        return f"<span>{_keep_space(text)}</span>"
+    p = math.exp(min(logprob, 0.0))
+    level = sum(p < bound for bound in _P_BOUNDS)
+    return f'<span class="p{level}" title="p={p:.3f}">{_keep_space(text)}</span>'
+
+
+def _tokens_of(row: dict) -> tuple[list, list] | None:
+    """The token texts and log-probs of a line of samples.jsonl, if it has one of each per
+    token."""
+    texts, logprobs = row.get("token_texts"), row.get("logprobs")
+    if isinstance(texts, list) and isinstance(logprobs, list) and texts:
+        if len(texts) == len(logprobs):
+            return texts, logprobs
+    return None
+
+
+def _pre(body: str) -> str:
+    # the parser drops a line break right after <pre>, so one is added for it to drop
+    return f"<pre>\n{body}</pre>"
+
+
+def sample_html(row: dict) -> str:
+    """One line of samples.jsonl as a closed <details>. Fields that the line lacks are left
+    out."""
+    head = []
+    if row.get("step") is not None:
+        head.append(f"step {row['step']}")
+    if "split" in row:
+        head.append(f"evaluation ({row['split']})" if row["split"] else "training")
+    head += [str(row[k]) for k in ("task", "language") if row.get(k)]
+    if row.get("reward") is not None:
+        head.append(f"reward {_fmt(row['reward'])}")
+    tokens = _tokens_of(row)
+    count = row.get("tokens")
+    if count is None and tokens:
+        count = len(tokens[0])
+    if count is not None:
+        head.append(f"{count} tokens")
+    reason = row.get("finish_reason")
+    if reason:
+        head.append(str(reason))
+    out = [f"<details>\n<summary>{_esc(' | '.join(head) or 'answer')}</summary>"]
+    text = str(row.get("text") or "")
+    # a character split over several tokens is U+FFFD in each of them, and whole only in `text`
+    split_chars = bool(tokens and text) and (
+        sum(str(t).count("\ufffd") for t in tokens[0]) > text.count("\ufffd"))
+    if split_chars or not tokens:
+        out.append(_pre(_keep_space(text[:MAX_CHARS])))
+        if len(text) > MAX_CHARS:
+            out.append(f'<p class="note">{len(text) - MAX_CHARS} characters left out</p>')
+    if split_chars:
+        out.append('<p class="note">Some characters are split over several tokens. '
+                   "The answer is above, its tokens below.</p>")
+    if tokens:
+        spans, chars = [], 0
+        for token, logprob in zip(*tokens):
+            chars += len(str(token))
+            if len(spans) == MAX_TOKENS or chars > MAX_CHARS:
+                break
+            spans.append(_token_span(str(token), logprob))
+        out.append(_pre("".join(spans)))
+        if len(spans) < len(tokens[0]):
+            out.append(f'<p class="note">{len(tokens[0]) - len(spans)} tokens left out</p>')
+    if reason in ("length", "cancelled"):
+        out.append(f'<p class="cut">&#9986; answer cut off ({reason})</p>')
+    out.append("</details>")
+    return "\n".join(out)
+
+
+def _newest_first(rows: list[dict]) -> list[dict]:
+    """By step, highest first; lines of one step keep their order, lines without one go last."""
+    return sorted(rows, key=lambda r: r["step"] if _finite(r.get("step")) else -math.inf,
+                  reverse=True)
+
+
+def samples_html(rows: list[dict]) -> str:
+    """The lines of samples.jsonl, newest step first, after a legend for the token colours if
+    one of them has tokens."""
+    rows = _newest_first(rows)
+    out = []
+    if any(_tokens_of(r) for r in rows):
+        keys = " ".join(f'<span class="p{i}">{escape(label)}</span>'
+                        for i, label in enumerate(_P_LABELS))
+        out.append(f'<p class="legend">Token probability p: {keys}</p>')
+    out += [sample_html(r) for r in rows]
+    return "\n".join(out)
+
+
+def runs_html(run_dirs: list[Path], target: float | None = None, samples: int = 20) -> str:
+    """The body of the report: the summary table, one chart per metric that a run has, then the
+    newest `samples` answers of each run that has samples.jsonl (0 = none)."""
     names = labels(run_dirs)
     keys, rows = table(run_dirs, names, target, unfinished_ok=True)
     out = ['<div class="scroll"><table>',
@@ -222,4 +336,10 @@ def runs_html(run_dirs: list[Path], target: float | None = None) -> str:
     # the reward first, then how it holds up in evaluation, then the rest
     ordered = {"reward_mean": charts.pop("reward_mean"), **evals_by_split, **charts}
     out += [chart for title, series in ordered.items() if (chart := curve(title, series))]
+    if samples > 0:
+        for name, d in zip(names, run_dirs):
+            answers = _newest_first(read_jsonl(d / "samples.jsonl"))
+            if answers:
+                out.append(f"<h2>Sampled answers: {_esc(name)}</h2>")
+                out.append(samples_html(answers[:samples]))
     return "\n".join(out)

@@ -21,7 +21,7 @@ Prints the run directory when it is done.
 ## turbo-rl report
 
 ```bash
-turbo-rl report RUN_DIR... [--target REWARD] [--html FILE]
+turbo-rl report RUN_DIR... [--target REWARD] [--html FILE] [--samples N]
 ```
 
 One row per run, columns separated by tabs.
@@ -31,6 +31,7 @@ One row per run, columns separated by tabs.
 | `RUN_DIR...` | One or more finished runs. With `--html`, also runs still going or failed |
 | `--target REWARD` | Fill `time_to_target_s`: training seconds until the 20-step mean reward first reached this |
 | `--html FILE` | Write one HTML file with the table and curves, and print `wrote FILE` instead of the rows |
+| `--samples N` | With `--html`: show the newest N answers of each run's `samples.jsonl` (default 20, 0 = none) |
 
 The HTML file has the same table, then a line chart over the steps for each of `reward_mean`, each
 evaluation split, `zero_variance_share`, `truncated_share`, `completion_tokens_mean`, `loss`,
@@ -40,6 +41,16 @@ evaluation split, `zero_variance_share`, `truncated_share`, `completion_tokens_m
 step and the last are drawn. Empty, NaN and infinite values leave a gap. Rows that `turbo-rl eval`
 added to `eval.jsonl` are not drawn. Runs in directories of the same name are told apart by `(2)`,
 `(3)` and so on.
+
+Last comes one "Sampled answers" section per run that has
+[`samples.jsonl`](files.md#samplesjsonl), newest step first. Each answer is closed until clicked. Its
+summary line has the step, training or evaluation, task, language, reward, token count and finish
+reason, as far as the line has them. An answer that ended by `length` or `cancelled` is marked as cut
+off. With `token_texts` and `logprobs`, the answer is shown token by token, in five background
+strengths by probability (bounds 0.9, 0.5, 0.2 and 0.05), with the probability on hover; otherwise
+as plain text. A character split over several tokens is a replacement character in `token_texts`; for
+such an answer the page shows `text` as plain text first and the tokens below it. At most 4000 tokens
+or 20000 characters are shown of each, and a note says how many were left out.
 
 Columns: `run`, `steps`, `wall_clock_s`, `gpu_hours`, `step_time_mean_s`, `generate`, `train`,
 `sync`, `idle`, `slot_fill_mean`, `bubble_ratio_mean`, `tokens_per_s`, `reward_mean_last20`,

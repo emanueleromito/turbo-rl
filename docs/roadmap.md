@@ -79,6 +79,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | Heartbeat to a monitoring address | [Follow a run](guides/logging.md#be-told-when-a-run-stops) |
 | W&B, TensorBoard, MLflow and SwanLab logging | [Follow a run](guides/logging.md) |
 | Static HTML report with curves for one or more runs | [Follow a run](guides/logging.md) |
+| Sampled answers and token probabilities in the HTML report | [Follow a run](guides/logging.md) |
 | Sample of training and eval answers with their rewards | [Run files](reference/files.md#samplesjsonl) |
 | Tokens and log-probs of the sampled answers | [Run files](reference/files.md#samplesjsonl) |
 | Entropy estimate of the sampled answers in every step | [Run files](reference/files.md#stepsjsonl) |

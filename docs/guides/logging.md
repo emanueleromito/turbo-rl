@@ -24,6 +24,12 @@ line per run. It uses no JavaScript and loads nothing from elsewhere, so you can
 machine. A run that is still going can be included. The page does not update by itself: run the
 command again.
 
+A run with `samples.jsonl` also gets a "Sampled answers" section: its newest 20 answers, newest step
+first (`--samples N` changes the number, 0 leaves the section out). Click an answer to open it. With
+`logging.sample_tokens: true`, the background of a token is stronger the less probable the token
+was, and pointing at it shows the probability. The page then holds the answer texts: check them
+before you share it.
+
 For curves in a tracker, send the same numbers to TensorBoard, Weights & Biases, MLflow or SwanLab. The first
 three are extras to install, for example `uv pip install -e ".[tensorboard]"`. SwanLab has no
 extra: `pip install swanlab`. Set this in `my_run.yaml`:
