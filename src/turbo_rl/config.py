@@ -79,6 +79,8 @@ class TrainConfig(_Model):
     is_weight_cap: float = 2.0
     warmup_steps: int = 0  # linear warm-up, then constant
     micro_batch: int | None = None  # completions per forward; None = the whole step
+    # also cap a forward at rows x (longest prompt + longest answer) tokens; a longer row is alone
+    micro_batch_tokens: int | None = Field(None, ge=1)
     max_grad_norm: float = 1.0
     # also forward and backward answers with zero advantage, as TRL does: same update, more work
     train_zero_advantage: bool = False

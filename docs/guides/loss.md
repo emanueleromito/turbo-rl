@@ -25,6 +25,7 @@ are too easy or too hard for the model. [Choosing the problems](prompts.md) deal
 | `train.warmup_steps` | Raise the learning rate slowly over the first steps |
 | `train.max_grad_norm` | Cap on the size of one update |
 | `train.micro_batch` | Answers per forward pass. Lower it if training runs out of memory |
+| `train.micro_batch_tokens` | Tokens per forward pass, padding included: answers times (longest prompt + longest answer). Short answers then go in larger batches than long ones. A single answer over the budget goes alone. `train.micro_batch`, when set, still applies. Off by default |
 | `rollout.group_size` | More answers per prompt give a better average, and cost more time |
 
 The defaults give plain GRPO, and that is the right place to start. When you have a reason to

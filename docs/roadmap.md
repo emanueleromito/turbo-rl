@@ -70,6 +70,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | Importance-sampling correction for the engine/trainer mismatch (TIS, MIS, IcePop) | [How the model learns](guides/loss.md) |
 | Dr.GRPO, DAPO Clip-Higher and overlong shaping, CISPO, SAPO, length penalty | [Loss variants](guides/loss-variants.md) |
 | Mismatch KL per staleness bin, `loss.max_staleness` | [How the model learns](guides/loss.md) |
+| Token budget per training micro-batch (`train.micro_batch_tokens`) | [How the model learns](guides/loss.md#settings-to-know) |
 | Refill (DAPO dynamic sampling) and a pass-rate curriculum | [Choosing the problems](guides/prompts.md) |
 | Exact resume in strict mode, background checkpoints, worker restarts | [Checkpoints and restarts](guides/resume.md) |
 | Live control API | [Change a run while it trains](guides/control.md) |

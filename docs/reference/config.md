@@ -129,6 +129,7 @@ column is YAML `null` (Python `None`).
 | `train.is_weight_cap` | `float` | `2.0` | cap of the decoupled-loss weight for lagged answers (carryover) |
 | `train.warmup_steps` | `int` | `0` | linear warm-up, then constant |
 | `train.micro_batch` | `int \| None` | `null` | completions per forward; None = the whole step |
+| `train.micro_batch_tokens` | `int \| None` | `null` | also cap a forward at rows x (longest prompt + longest answer) tokens; a longer row is alone |
 | `train.max_grad_norm` | `float` | `1.0` | gradient norm clip |
 | `train.train_zero_advantage` | `bool` | `false` | also forward and backward zero-advantage answers, as TRL does |
 

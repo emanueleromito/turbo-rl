@@ -23,7 +23,7 @@ each in a **slot**, and this is the share of slots in use while generating. A ru
 | Low slot fill, a few very long answers | [Carry-over mode](carry-over.md), or a lower `rollout.max_new_tokens` |
 | Low slot fill, all answers short | A higher `rollout.prompts_per_step` |
 | High `train` | [LoRA](lora.md) |
-| Out of memory while training | A lower `rollout.engine_memory_fraction` or `train.micro_batch` |
+| Out of memory while training | A lower `rollout.engine_memory_fraction` or `train.micro_batch`, or set `train.micro_batch_tokens` |
 
 `rollout.straggler_stop: true` is a stronger cure for long answers: it cuts the last ones of a group
 short. This leans the model towards short answers, so it is off by default. In detail: when at least
