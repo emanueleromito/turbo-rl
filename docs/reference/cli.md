@@ -5,7 +5,7 @@
 ## turbo-rl train
 
 ```bash
-turbo-rl train CONFIG [--resume RUN_DIR]
+turbo-rl train CONFIG [--resume RUN_DIR|auto]
 ```
 
 Run a training on every visible GPU.
@@ -14,6 +14,7 @@ Run a training on every visible GPU.
 |---|---|
 | `CONFIG` | The YAML file ([keys](config.md)) |
 | `--resume RUN_DIR` | Go on from the newest good checkpoint in this run directory. The run's name and output directory come from it. With `cluster.checkpoint_url`, later checkpoints there are [downloaded first](../guides/resume.md#on-a-new-machine), and the directory does not have to exist |
+| `--resume auto` | [Start or resume with the same command](../guides/resume.md#machines-that-can-be-taken-away): resume in `<run.output_dir>/<run.name>` if there is a checkpoint for it, there or under `cluster.checkpoint_url`, else start a new run. Write `./auto` for a directory called `auto` |
 
 Prints the run directory when it is done.
 

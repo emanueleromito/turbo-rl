@@ -3,9 +3,10 @@
 A run writes to `<run.output_dir>/<run.name>/`. The `.jsonl` files have one JSON object per line and
 grow while the run goes on.
 
-A new run (without `--resume`) in a directory that was used before empties or deletes the earlier
-run's records, checkpoints, W&B and MLflow ids, `logged_steps.json` and `summary.json`. The earlier
-`final/` stays until the new run saves its own, which replaces the whole folder.
+A new run (without `--resume`, or with `--resume auto` and no checkpoint file) in a directory that
+was used before empties or deletes the earlier run's records, checkpoints, W&B and MLflow ids,
+`logged_steps.json` and `summary.json`. The earlier `final/` stays until the new run saves its own,
+which replaces the whole folder.
 
 | File | Written |
 |---|---|

@@ -75,6 +75,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | Exact resume in strict mode, background checkpoints, worker restarts | [Checkpoints and restarts](guides/resume.md) |
 | Carry-over checkpoints that keep the buffered answers | [Checkpoints and restarts](guides/resume.md) |
 | A copy of each checkpoint on S3 or GCS, and resume from it on a new machine | [Checkpoints and restarts](guides/resume.md#a-copy-on-s3-or-gcs) |
+| Start or resume with the same command (`--resume auto`) | [Checkpoints and restarts](guides/resume.md#machines-that-can-be-taken-away) |
 | Live control API | [Change a run while it trains](guides/control.md) |
 | W&B, TensorBoard and MLflow logging | [Follow a run](guides/logging.md) |
 | Sample of training and eval answers with their rewards | [Run files](reference/files.md#samplesjsonl) |

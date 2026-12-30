@@ -16,7 +16,11 @@ app = typer.Typer(add_completion=False, help="Train language models with GRPO.")
 
 
 @app.command()
-def train(config: Path, resume: Path | None = None) -> None:
+def train(
+    config: Path,
+    # a str: as a Path, ./auto would read as auto
+    resume: str = typer.Option(None, help="A run directory to go on from, or auto."),
+) -> None:
     """Run training on all visible GPUs."""
     from turbo_rl.controller import train as run_train
 

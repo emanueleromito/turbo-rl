@@ -80,7 +80,8 @@ def test_newer_and_other_files_are_left(tmp_path, url):
     assert "checkpoints/notes.pt" in _remote_files(url, "run")
 
 
-def test_resume_on_an_empty_disk(tmp_path, model_dir, url, monkeypatch):
+@pytest.mark.parametrize("auto", [False, True])
+def test_resume_on_an_empty_disk(tmp_path, model_dir, url, monkeypatch, auto):
     from turbo_rl import controller
 
     base = _config(tmp_path, model_dir)
@@ -107,7 +108,8 @@ def test_resume_on_an_empty_disk(tmp_path, model_dir, url, monkeypatch):
         train(load_config(cut))
     monkeypatch.setattr(controller.StrictScheduler, "run_step", run_step)
     shutil.rmtree(run)
-    assert train(load_config(cut), resume=run) == run.resolve()
+    resume = "auto" if auto else run
+    assert train(load_config(cut), resume=resume).resolve() == run.resolve()
 
     after, full = _lines(run / "steps.jsonl"), _lines(whole / "steps.jsonl")
     assert [s["step"] for s in after] == [1, 2, 3, 4, 5]

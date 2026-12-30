@@ -33,8 +33,8 @@ logging:
 ```
 
 A resumed run continues the same W&B and MLflow runs. Their ids are kept in `wandb_id.txt` and
-`mlflow_id.txt` in the run directory. A run started without `--resume` gets new W&B and MLflow runs,
-also when its directory was used before.
+`mlflow_id.txt` in the run directory. A new run (without `--resume`, or with `--resume auto` and no
+checkpoint file) gets new W&B and MLflow runs, also when its directory was used before.
 
 What to look at first:
 

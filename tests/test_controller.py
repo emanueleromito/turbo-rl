@@ -359,6 +359,67 @@ def test_resume_equals_uninterrupted(tmp_path, model_dir, monkeypatch, lora, tas
         assert sum(s["dropped_zero_groups"] for s in after) > 0
 
 
+def test_resume_auto_starts_then_resumes(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    base = _config(tmp_path, model_dir)
+    keys = {"run": {"steps": 5}, "cluster": {"checkpoint_every_steps": 2}}
+
+    def score(pool, guards, group):  # the tiny model never earns a real reward
+        for r in group:
+            r.reward = float(r.token_ids[0] % 2)
+
+    monkeypatch.setattr(controller, "score_group", score)
+    whole, cut = _edit(base, "whole", **keys), _edit(base, "cut", **keys)
+    assert runner.invoke(app, ["train", str(whole)], catch_exceptions=False).exit_code == 0
+
+    run_step = controller.StrictScheduler.run_step
+    ran, kill = [], [4]
+
+    async def killed(self, step, rec):
+        if step in kill:
+            raise RuntimeError("killed")
+        ran.append(step)
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", killed)
+    command = ["train", str(cut), "--resume", "auto"]
+    assert "killed" in str(runner.invoke(app, command).exception)
+    assert ran == [1, 2, 3]  # no checkpoint yet: a new run; the checkpoint is of step 2
+    ran.clear()
+    kill.clear()
+    assert runner.invoke(app, command, catch_exceptions=False).exit_code == 0
+    assert ran == [3, 4, 5]
+
+    runs = tmp_path / "runs"
+    after, full = _lines(runs / "cut" / "steps.jsonl"), _lines(runs / "whole" / "steps.jsonl")
+    assert [s["step"] for s in after] == [1, 2, 3, 4, 5]
+    same = ("prompts", "reward_mean", "loss", "weight_version")
+    assert [[s[k] for k in same] for s in after] == [[s[k] for k in same] for s in full]
+    assert _lines(runs / "cut" / "eval.jsonl") == _lines(runs / "whole" / "eval.jsonl")
+    a, b = _weights(runs / "whole"), _weights(runs / "cut")
+    assert all(torch.equal(a[k], b[k]) for k in a)
+
+
+def test_resume_auto_keeps_damaged_checkpoints(tmp_path, model_dir, monkeypatch):
+    path = _config(tmp_path, model_dir)
+    run = tmp_path / "runs" / "smoke"
+    (run / "checkpoints").mkdir(parents=True)
+    files = [run / "checkpoints" / "step_00000002.pt", run / "steps.jsonl"]
+    for f in files:
+        f.write_bytes(b"damaged")
+    with pytest.warns(UserWarning, match="skipping checkpoint step_00000002.pt"):
+        res = runner.invoke(app, ["train", str(path), "--resume", "auto"])
+    assert isinstance(res.exception, FileNotFoundError)
+    assert [f.read_bytes() for f in files] == [b"damaged", b"damaged"]
+
+    monkeypatch.chdir(tmp_path)  # ./auto is a directory, not the word
+    res = runner.invoke(app, ["train", str(path), "--resume", "./auto"])
+    assert isinstance(res.exception, FileNotFoundError)
+    # the directory that failed tells ./auto apart: the run directory would fail too
+    assert str(res.exception) == f"no checkpoint under {(tmp_path / 'auto').resolve()}"
+
+
 def test_carryover_resume(tmp_path, model_dir, monkeypatch):
     """Not compared with an uninterrupted run: a carry-over run is not repeatable."""
     from turbo_rl import controller

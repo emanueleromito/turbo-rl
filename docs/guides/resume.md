@@ -67,6 +67,25 @@ turbo-rl train my_run.yaml --resume runs/my_run
   bucket, so the NVML figures in `summary.json` cover only the time after it.
 - **Restarts** after a lost worker, inside a running process, use the local files.
 
+## Machines that can be taken away
+
+A cloud spot machine or a Kubernetes pod can be replaced, and the new one runs the same command as
+the old one. Give it this command:
+
+```bash
+turbo-rl train my_run.yaml --resume auto
+```
+
+It uses the run directory `<run.output_dir>/<run.name>`. If there is a checkpoint file for the run,
+there or under `cluster.checkpoint_url`, the run resumes; if not, a new run starts. The checkpoints
+must outlive the machine, so set `checkpoint_url` or put `run.output_dir` on a disk that survives it.
+
+- A run lost before its first checkpoint starts again from the beginning.
+- If there are checkpoint files but none can be read, the command fails and leaves them in place.
+- A changed config with the same `run.name` resumes the earlier run. For a new run, change
+  `run.name`.
+- From Python: `train(cfg, resume="auto")`.
+
 ## In detail
 
 - **What is saved.** Weights, optimizer and learning rate schedule, the position in the training
