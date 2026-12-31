@@ -29,9 +29,14 @@ def uses_info(info, state) -> float:  # sync, no **kwargs: gets only its own arg
     return 0.0
 
 
+def cut_off_penalty(completion, answer, parser, state) -> float:  # takes back `correct`
+    right = (parser.parse_answer(completion) or "").strip() == answer
+    return -float(right) if state["is_truncated"] else 0.0
+
+
 def load_environment(num_train: int = 20, num_eval: int = 5, eval_overlap: int = 0,
                      kind: str = "single", judge: bool = False, few_shot: bool = False,
-                     question: bool = False, **kwargs):
+                     question: bool = False, zero_cut_off: bool = False, **kwargs):
     def build_dataset():
         return _rows(0, num_train, question)
 
@@ -40,6 +45,8 @@ def load_environment(num_train: int = 20, num_eval: int = 5, eval_overlap: int =
 
     rubric = vf.Rubric(funcs=[correct])
     rubric.add_metric(uses_info)
+    if zero_cut_off:  # a cut-off reply scores 0
+        rubric.add_reward_func(cut_off_penalty)
     if judge:
         rubric = vf.RubricGroup(rubrics=[rubric, vf.JudgeRubric(judge_client=object())])
     if kind == "group":

@@ -17,6 +17,7 @@ cluster:
   checkpoint_every_steps: 25
   keep_checkpoints: 2         # if the newest file is damaged, the one before is used
   max_restarts: 2             # restart lost workers and resume, up to 2 times
+  restart_wait_seconds: 1800  # keep trying for 30 minutes if a machine is still away
 ```
 
 If the whole machine can disappear, put `run.output_dir` on a disk that survives it. If saving takes
@@ -26,13 +27,33 @@ long, `cluster.async_checkpoint: true` writes the file in the background.
 
 - **What is saved.** Weights, optimizer and learning rate schedule, the position in the training
   problems, the selector, the long queue and open prompts, random state, the step and the counters.
-- **Exactness.** A strict run resumes exactly. A carry-over run does not: answers that were waiting
-  are not in the checkpoint, and their prompts are generated again.
+  In carry-over mode also the scored answers waiting to be trained on. A checkpoint is read as
+  data and cannot run code.
+- **Exactness.** A strict run resumes exactly. A carry-over run does not:
+    - Answers still being written or scored at the save are lost. Their prompts are generated again
+      from the first token, with a new seed and the weights of the checkpoint.
+    - Which groups finish first depends on timing, so a carry-over run is not repeatable even
+      without a stop.
+    - On several GPUs a saved answer may be trained on another GPU than the one that wrote it.
+- **Changed settings.** Saved answers are not used, and their prompts are generated again, if they
+  are now older than `train.max_version_lag` allows, if `rollout.group_size` changed, or if the run
+  is resumed in strict mode.
 - **Crash while saving.** The file is written under a temporary name, then renamed, so a crash leaves
   the previous one whole.
 - **Restarts.** All workers are started again, not only the lost one. Each restart is listed in
   `summary.json` under `restarts`. If there is no checkpoint yet, the run begins again from step 0
   with new logs.
+- **Waiting for a machine.** By default the workers are started once after a loss, and a failed
+  start ends the run. With `cluster.restart_wait_seconds` a failed start is tried again, 10 seconds
+  later, until that time is over; then the run ends with the last error. Each failed try prints a
+  warning. The time is checked between tries, and one try can wait up to 600 seconds for the
+  workers, so the run can end later than the value says. All tries count as one restart. Until the
+  workers have come up once, a failed start is not waited for, so a wrong config fails without this
+  delay (a worker process that exits during startup still counts as lost, for `max_restarts`).
+  Control commands sent during the wait apply only after the run goes on.
+- **W&B, MLflow and TensorBoard** get each step and each eval step once: what was sent first is
+  kept, and the repeated steps are not sent again. In carry-over mode the repeated steps can differ
+  from the first ones, so `steps.jsonl` and `eval.jsonl` are the record.
 - **The final model** goes to `final/` when `run.save_final` is true, unless the run was ended with
   `turbo-rl ctl ... stop`.
 

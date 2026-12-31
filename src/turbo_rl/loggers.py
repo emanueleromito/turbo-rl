@@ -8,6 +8,8 @@ The files under the run dir stay the record of a run: `steps.jsonl` (one line pe
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import re
 from pathlib import Path
 from typing import Protocol
@@ -16,6 +18,7 @@ from turbo_rl.wandb_log import WandbLogger, scalars
 from turbo_rl.wandb_log import check_available as check_wandb
 
 MLFLOW_ID_FILE = "mlflow_id.txt"
+LOGGED_STEPS_FILE = "logged_steps.json"
 
 
 class Logger(Protocol):
@@ -120,18 +123,45 @@ def _flat(d: dict, prefix: str = "") -> dict:
 
 
 class MultiLogger:
-    """Sends every call to each logger; one that fails to finish does not stop the others."""
+    """Sends every call to each logger; one that fails to finish does not stop the others.
 
-    def __init__(self, loggers: list) -> None:
+    A restarted or resumed run repeats the steps since its checkpoint. A `step` or `eval` call
+    whose step is not above the highest one sent is skipped. With `path`, those two numbers are
+    kept in that file, so they also hold for a later process."""
+
+    def __init__(self, loggers: list, path: Path | None = None) -> None:
         self.loggers = loggers
+        self.path = path
+        self.sent = {"step": -1, "eval": -1}  # -1: nothing sent (an eval of step 0 exists)
+        if path is not None:
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                self.sent = {kind: int(saved[kind]) for kind in self.sent}
+            except (OSError, ValueError, TypeError, KeyError):  # missing or unreadable
+                pass
+
+    def _mark(self, kind: str, step: int) -> None:
+        self.sent[kind] = step
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.sent), encoding="utf-8")
+        os.replace(tmp, self.path)
 
     def step(self, record: dict) -> None:
+        if record["step"] <= self.sent["step"]:
+            return
         for log in self.loggers:
             log.step(record)
+        self._mark("step", record["step"])
 
     def eval(self, step: int, means: dict[str, float]) -> None:
+        if step <= self.sent["eval"]:
+            return
         for log in self.loggers:
             log.eval(step, means)
+        self._mark("eval", step)
 
     def finish(self, summary: dict | None = None) -> None:
         errors = []
@@ -156,4 +186,4 @@ def make_logger(cfg, run_dir: Path) -> MultiLogger | None:
     except BaseException:
         MultiLogger(loggers).finish()
         raise
-    return MultiLogger(loggers) if loggers else None
+    return MultiLogger(loggers, Path(run_dir) / LOGGED_STEPS_FILE) if loggers else None

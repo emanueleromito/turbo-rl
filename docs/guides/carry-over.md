@@ -54,7 +54,8 @@ on.
 4. **Sync.** The new weights are loaded. The old adapter stays loaded until the answers that started
    on it finish, while new requests use the new one. With drain, the scheduler first waits for
    every running answer.
-5. **Last step.** All running groups are cancelled. Their prompts are saved in the checkpoint.
+5. **Last step.** All running groups are cancelled. Their prompts are saved in the checkpoint,
+   as are the [scored answers still waiting](resume.md#in-detail).
 
 |  | Strict | Carry-over |
 |---|---|---|

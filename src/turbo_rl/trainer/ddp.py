@@ -96,6 +96,18 @@ def add_lora(model, cfg, adapter_name: str = "default"):
         return get_peft_model(model, lora, adapter_name=adapter_name)
 
 
+def _disable_dropout(model) -> None:
+    """Set every dropout probability to 0, so that the trainer computes the same function as the
+    engine. The model stays in train() mode, which gradient checkpointing needs."""
+    for m in model.modules():
+        if isinstance(m, torch.nn.Dropout):
+            m.p = 0.0
+        # some architectures keep the probability as a number and call functional dropout
+        for name in ("dropout", "attention_dropout", "activation_dropout"):
+            if isinstance(getattr(m, name, None), float):
+                setattr(m, name, 0.0)
+
+
 def quantization_config(cfg):
     """bitsandbytes settings of the 4-bit base, or None. NF4 with double quantization, computed
     in the run dtype: the same as vLLM's in-flight loader (vllm-bnb-plugin 0.0.3,
@@ -144,6 +156,7 @@ class Trainer:
         if cfg.model.gradient_checkpointing:
             self.lm.gradient_checkpointing_enable({"use_reentrant": False})
         self.lm.config.use_cache = False
+        _disable_dropout(self.model)
         self.model.train()
         t = cfg.train
         self.params = [p for p in self.model.parameters() if p.requires_grad]
@@ -157,9 +170,28 @@ class Trainer:
     def _autocast(self):
         return torch.autocast(torch.device(self.device).type, dtype=DTYPES[self.cfg.model.dtype])
 
-    def _micro_batches(self, rows):
+    def _micro_batches(self, rows, rollout=lambda row: row):
+        """Consecutive groups of at most `train.micro_batch` rows. With `train.micro_batch_tokens`
+        a group also stays within that many tokens after padding, rows x (longest prompt +
+        longest completion), as `collate` pads; a row longer than that goes alone.
+        `rollout` gets the Rollout of a row."""
         size = self.cfg.train.micro_batch or max(len(rows), 1)
-        return [rows[i : i + size] for i in range(0, len(rows), size)]
+        budget = self.cfg.train.micro_batch_tokens
+        if budget is None:
+            return [rows[i : i + size] for i in range(0, len(rows), size)]
+        out, p, c = [], 0, 0
+        for row in rows:
+            r = rollout(row)
+            n_p = len(encode_prompt(self.tokenizer, r.problem, self.cfg.model.thinking))
+            n_c = len(r.token_ids)
+            width = max(p, n_p) + max(c, n_c)
+            if out and len(out[-1]) < size and (len(out[-1]) + 1) * width <= budget:
+                out[-1].append(row)
+                p, c = max(p, n_p), max(c, n_c)
+            else:
+                out.append([row])
+                p, c = n_p, n_c
+        return out
 
     def logps(self, rollouts) -> list[list[float]]:
         """Trainer log-probabilities of each rollout's tokens under the current weights."""
@@ -265,7 +297,7 @@ class Trainer:
                       key=lambda x: len(x[0].token_ids))
         self._stats[2] += len(rows)
         self._seen += [r for r in rollouts if r.token_ids and self._fresh(r)]
-        for mb in self._micro_batches(rows):
+        for mb in self._micro_batches(rows, lambda row: row[0]):
             rs = [r for r, _, _ in mb]
             p_ids, p_mask, c_ids, c_mask = collate(self.tokenizer, rs, self.device,
                                                    self.cfg.model.thinking)

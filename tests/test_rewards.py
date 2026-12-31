@@ -1,4 +1,5 @@
 import time
+import warnings
 
 import pytest
 
@@ -61,6 +62,45 @@ def test_pool_timeout_and_errors():
         assert pool.score([(P, "<answer>ok</answer>")]) == [1.0]  # the pool was replaced
     finally:
         pool.close()
+
+
+@pytest.mark.parametrize("workers, answers", [
+    (1, ["slow", "ok"]),
+    (2, ["slow", "slow", "slow", "ok", "ok"]),
+])
+def test_pool_hung_checks_do_not_zero_queued_answers(workers, answers):
+    pool = RewardPool(SlowSource(), timeout_s=2, workers=workers)
+    try:
+        scores = pool.score([(P, f"<answer>{a}</answer>") for a in answers])
+        assert scores == [float(a == "ok") for a in answers]
+        assert (pool.timeouts, pool.errors) == (answers.count("slow"), 0)
+    finally:
+        pool.close()
+
+
+class BrokenWarmSource(SlowSource):
+    def warm(self):
+        raise RuntimeError("warm bug")
+
+
+@pytest.mark.parametrize("source, answer, message", [
+    (SlowSource(), "boom", "checker bug"),
+    (BrokenWarmSource(), "no", "warm bug"),
+])
+def test_pool_warns_once_with_traceback(source, answer, message):
+    items = [(P, f"<answer>{answer}</answer>")] * 2
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        pool = RewardPool(source, timeout_s=10, workers=2)
+        try:
+            assert pool.score(items) == [0.0, 0.0]
+            assert pool.score(items) == [0.0, 0.0]
+            assert pool.errors == (4 if answer == "boom" else 0)
+        finally:
+            pool.close()
+    ours = [str(w.message) for w in caught if w.category is RuntimeWarning]
+    assert len(ours) == 1
+    assert message in ours[0] and "Traceback" in ours[0]
 
 
 def test_score_group():

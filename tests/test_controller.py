@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from conftest import write_jsonl
 from turbo_rl.cli import app
 from turbo_rl.config import Config, load_config
-from turbo_rl.controller import check_implemented, make_source, request_seed
+from turbo_rl.controller import _step_record, check_implemented, make_source, request_seed
 from turbo_rl.tasks.base import eval_seeds
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,6 +94,20 @@ def test_request_seed():
     assert 0 <= request_seed(1, 2, 3) < 2**63
 
 
+def test_entropy_is_minus_the_mean_logprob_of_all_sampled_tokens():
+    def group(*logprobs):
+        problem = types.SimpleNamespace(task="add", seed=0, language="en")
+        return [types.SimpleNamespace(problem=problem, reward=0.0, finish_reason="stop",
+                                      token_ids=[0] * len(lp), logprobs=lp, version=0,
+                                      in_loss=True) for lp in logprobs]
+
+    result = types.SimpleNamespace(groups=[group([-1.0, -2.0, -3.0], [-0.5])],
+                                   zero_groups=[group([-3.5])],  # dropped by refill: counts too
+                                   train_out={"agreement_gap": None}, version=0,
+                                   stats=lambda: {})
+    assert _step_record(Config(), 1, result, 0)["entropy_mean"] == pytest.approx(2.0)
+
+
 def test_train_eval_report(tmp_path, model_dir):
     path = _config(tmp_path, model_dir)
     res = runner.invoke(app, ["train", str(path)])
@@ -106,6 +120,7 @@ def test_train_eval_report(tmp_path, model_dir):
     for s in steps:
         assert isinstance(s["agreement_gap"], float) and s["weight_version"] == s["step"] - 1
         assert len(s["prompts"]) == 2 and all(t != "mul" for t, _, _ in s["prompts"])
+        assert isinstance(s["entropy_mean"], float) and s["entropy_mean"] >= 0
         assert set(s["shares_pct"]["0"]) >= {"generate", "train", "sync", "idle"}
     seen = [tuple(p) for s in steps for p in s["prompts"]]
     assert len(set(seen)) == len(seen)  # one pass: no problem repeats
@@ -170,11 +185,50 @@ def test_wandb_mirrors_the_records(tmp_path, model_dir, monkeypatch):
     assert calls[-1][0] == "finish" and calls[-1][1]["steps"] == 2
 
 
+def test_new_run_in_a_used_dir_starts_over(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    calls = []
+    fake = types.ModuleType("wandb")
+    fake.__spec__ = importlib.machinery.ModuleSpec("wandb", None)
+    fake.init = lambda **kw: _FakeRun(calls, **kw)
+    monkeypatch.setitem(sys.modules, "wandb", fake)
+    path = _edit(_config(tmp_path, model_dir), "again", run={"steps": 2, "save_final": False},
+                 cluster={"checkpoint_every_steps": 1},
+                 logging={"wandb": True, "wandb_mode": "offline"})
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "again"
+    assert (run / "summary.json").exists()
+
+    run_step = controller.StrictScheduler.run_step
+
+    async def killed(self, step, rec):
+        if step == 2:
+            raise RuntimeError("killed")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", killed)
+    assert "killed" in str(runner.invoke(app, ["train", str(path)]).exception)
+    assert not (run / "summary.json").exists()  # the first run's summary is gone
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", run_step)
+    assert runner.invoke(app, ["train", str(path), "--resume", str(run)],
+                         catch_exceptions=False).exit_code == 0
+    first, second, resumed = [c[1]["id"] for c in calls if c[0] == "init"]
+    assert first != second == resumed
+
+
 def test_save_final_off(tmp_path, model_dir):
     path = _edit(_config(tmp_path, model_dir), "nosave", run={"steps": 1, "save_final": False})
     assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
     run = tmp_path / "runs" / "nosave"
     assert (run / "summary.json").exists() and not (run / "final").exists()
+
+    evals = (run / "eval.jsonl").read_text(encoding="utf-8")
+    res = runner.invoke(app, ["eval", str(run)])
+    assert res.exit_code == 1 and "save_final" in res.output, res.output
+    assert str(run / "final") in res.output
+    assert (run / "eval.jsonl").read_text(encoding="utf-8") == evals
 
 
 def test_strict_mechanisms_end_to_end(tmp_path, model_dir):
@@ -206,6 +260,36 @@ def test_carryover_end_to_end(tmp_path, model_dir):
     run = tmp_path / "runs" / "carry"
     assert _weights(run).keys() == load_file(model_dir / "model.safetensors").keys()
     assert runner.invoke(app, ["eval", str(run)], catch_exceptions=False).exit_code == 0
+
+
+def test_eval_of_a_qlora_run_serves_the_adapter_on_the_base(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import cli
+    from turbo_rl.engine.hf import HFEngine
+
+    path = _edit(_config(tmp_path, model_dir), "q", run={"steps": 1},
+                 model={"lora": {"enabled": True, "rank": 4, "alpha": 8}})
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "q"
+    for name in ("config.json", "model.safetensors"):  # QLoRA writes no merged model
+        (run / "final" / name).unlink()
+
+    def quantized(p):  # set after validation: the hf engine has no 4-bit path and ignores it
+        cfg = load_config(p)
+        cfg.model.quantize = "nf4"
+        return cfg
+
+    loaded, load = [], HFEngine.load_weights
+
+    def spy(self, version, weights):
+        weights = dict(weights)
+        loaded.append((self.cfg.model.name, version, set(weights)))
+        load(self, version, weights.items())
+
+    monkeypatch.setattr(cli, "load_config", quantized)
+    monkeypatch.setattr(HFEngine, "load_weights", spy)
+    assert runner.invoke(app, ["eval", str(run)], catch_exceptions=False).exit_code == 0
+    saved = load_file(run / "final" / "adapter" / "adapter_model.safetensors")
+    assert loaded == [(str(model_dir), 1, set(saved))]
 
 
 def test_carryover_full_finetune_with_drain(tmp_path, model_dir):
@@ -275,11 +359,130 @@ def test_resume_equals_uninterrupted(tmp_path, model_dir, monkeypatch, lora, tas
         assert sum(s["dropped_zero_groups"] for s in after) > 0
 
 
+def test_carryover_resume(tmp_path, model_dir, monkeypatch):
+    """Not compared with an uninterrupted run: a carry-over run is not repeatable."""
+    from turbo_rl import controller
+
+    path = _edit(_config(tmp_path, model_dir), "cr", mode="carryover", run={"steps": 5},
+                 model={"lora": {"enabled": True, "rank": 4, "alpha": 8}},
+                 rollout={"over_request": 2.0}, cluster={"checkpoint_every_steps": 2})
+    run = tmp_path / "runs" / "cr"
+    run_step = controller.CarryoverScheduler.run_step
+
+    async def killed(self, step, rec):
+        if step == 4:
+            raise RuntimeError("killed")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.CarryoverScheduler, "run_step", killed)
+    assert "killed" in str(runner.invoke(app, ["train", str(path)]).exception)
+    monkeypatch.setattr(controller.CarryoverScheduler, "run_step", run_step)
+    state = torch.load(run / "checkpoints" / "step_00000002.pt", weights_only=False)["scheduler"]
+    torch.save(state, tmp_path / "scheduler.pt")
+    torch.load(tmp_path / "scheduler.pt", weights_only=True)  # plain data only
+    res = runner.invoke(app, ["train", str(path), "--resume", str(run)], catch_exceptions=False)
+    assert res.exit_code == 0
+
+    steps = _lines(run / "steps.jsonl")
+    assert [s["step"] for s in steps] == [1, 2, 3, 4, 5]
+    assert [s["weight_version"] for s in steps] == [0, 1, 2, 3, 4]
+    # the saved answers are trained on first (how many there are depends on timing)
+    problems = [g[0]["problem"] for g in state["buffer"][:2]]
+    saved = [[p["task"], p["seed"], p["language"]] for p in problems]
+    assert steps[2]["prompts"][:len(saved)] == saved
+
+
+def test_samples(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    base = _config(tmp_path, model_dir)
+    keys = {"cluster": {"checkpoint_every_steps": 2},
+            "logging": {"sample_groups": 1, "sample_eval_problems": 1}}
+    path = _edit(base, "s", run={"steps": 4, "save_final": False}, **keys)
+    run = tmp_path / "runs" / "s"
+
+    run_step = controller.StrictScheduler.run_step
+
+    async def killed(self, step, rec):
+        if step == 4:
+            raise RuntimeError("killed")
+        return await run_step(self, step, rec)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", killed)
+    assert "killed" in str(runner.invoke(app, ["train", str(path)]).exception)
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", run_step)
+    assert runner.invoke(app, ["train", str(path), "--resume", str(run)],
+                         catch_exceptions=False).exit_code == 0
+
+    rows = _lines(run / "samples.jsonl")
+    train = [r for r in rows if r["split"] is None]
+    # one group of 4 answers per step; step 3, written before and after the kill, only once
+    assert [r["step"] for r in train] == [s for s in (1, 2, 3, 4) for _ in range(4)]
+    for s in _lines(run / "steps.jsonl"):
+        group = [r for r in train if r["step"] == s["step"]]
+        assert all([r["task"], r["seed"], r["language"]] == s["prompts"][0] for r in group)
+        assert all(r["task_reward"] is not None and r["weight_version"] == s["weight_version"]
+                   and r["tokens"] <= 12 for r in group)
+    evals = [r for r in rows if r["split"] is not None]
+    # evals at steps 2 and 4; 3 tasks x 2 languages, one problem each
+    assert [r["step"] for r in evals] == [2] * 6 + [4] * 6
+
+    off = _edit(base, "s", run={"steps": 1, "save_final": False})  # same dir, sampling off
+    assert runner.invoke(app, ["train", str(off)], catch_exceptions=False).exit_code == 0
+    assert not (run / "samples.jsonl").exists()
+
+
+def test_samples_rewards_match_the_step_record(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    def score(pool, guards, group):  # the tiny model never earns a real reward
+        for r in group:
+            r.score = float(r.token_ids[0] % 2)
+            r.reward = r.score + 0.5
+
+    monkeypatch.setattr(controller, "score_group", score)
+    path = _edit(_config(tmp_path, model_dir), "r", run={"steps": 2, "save_final": False},
+                 logging={"sample_groups": 2})  # every group of a step
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "r"
+    rows = _lines(run / "samples.jsonl")
+    assert all(r["split"] is None and r["reward"] == r["task_reward"] + 0.5 for r in rows)
+    for s in _lines(run / "steps.jsonl"):
+        rewards = [r["reward"] for r in rows if r["step"] == s["step"]]
+        assert len(rewards) == 8 and sum(rewards) / 8 == pytest.approx(s["reward_mean"])
+
+
 def test_agreement_check_stops_run(tmp_path, model_dir):
     res = runner.invoke(app, ["train", str(_config(tmp_path, model_dir, agreement_max_gap=0.0))])
     assert res.exit_code != 0
     assert "agreement check failed" in str(res.exception)
     assert _lines(tmp_path / "runs" / "smoke" / "steps.jsonl") == []
+
+
+def test_agreement_check_on_resume_warns_and_stops_only_on_nan(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    base = _config(tmp_path, model_dir)
+    keys = {"cluster": {"checkpoint_every_steps": 1}}
+    first = _edit(base, "res", run={"steps": 1, "save_final": False}, **keys)
+    assert runner.invoke(app, ["train", str(first)], catch_exceptions=False).exit_code == 0
+    run = tmp_path / "runs" / "res"
+
+    # below any gap; loss.mismatch is stop, the default
+    low = {"check": {"agreement_max_gap": -1.0}, **keys}
+    more = _edit(base, "res", run={"steps": 2, "save_final": False}, **low)
+    with pytest.warns(UserWarning, match="agreement check failed.*on a resumed run"):
+        res = runner.invoke(app, ["train", str(more), "--resume", str(run)],
+                            catch_exceptions=False)
+    assert res.exit_code == 0
+    assert [s["step"] for s in _lines(run / "steps.jsonl")] == [1, 2]
+
+    res = runner.invoke(app, ["train", str(_edit(base, "new", **low))])
+    assert "agreement check failed" in str(res.exception)
+
+    monkeypatch.setattr(controller, "_gaps", lambda logps, done: [float("nan")])
+    res = runner.invoke(app, ["train", str(more), "--resume", str(run)])
+    assert "agreement check failed" in str(res.exception) and "nan" in str(res.exception)
 
 
 def test_agreement_mismatch_correct_goes_on(tmp_path, model_dir):
@@ -347,6 +550,157 @@ def test_lost_worker_restarts_from_the_last_checkpoint(tmp_path, model_dir, monk
     none = _edit(base, "none", run={"steps": 5}, cluster={"checkpoint_every_steps": 2})
     res = runner.invoke(app, ["train", str(none)])
     assert isinstance(res.exception, WorkerLost)
+
+
+def _lose_at_step_2(monkeypatch, fails: int, error=RuntimeError):
+    """Lose a worker at step 2, then fail the next `fails` starts with `error`.
+    Returns the list of starts."""
+    from turbo_rl import controller
+    from turbo_rl.cluster.transport import WorkerLost
+
+    run_step, make_backends = controller.StrictScheduler.run_step, controller.make_backends
+    lost, starts = [], []
+
+    async def dies_once(self, step, rec):
+        if step == 2 and not lost:
+            lost.append(step)
+            raise WorkerLost("lost a worker: simulated")
+        return await run_step(self, step, rec)
+
+    def away(cfg, tokenizer):
+        starts.append(1)
+        if 1 < len(starts) <= 1 + fails:
+            raise error(f"no GPU found, start {len(starts)}")
+        return make_backends(cfg, tokenizer)
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", dies_once)
+    monkeypatch.setattr(controller, "make_backends", away)
+    monkeypatch.setattr(controller, "RESTART_PAUSE_S", 0.01)
+    return starts
+
+
+@pytest.mark.parametrize("wait", [60, 0])
+def test_restart_waits_for_the_workers(tmp_path, model_dir, monkeypatch, wait):
+    path = _edit(_config(tmp_path, model_dir), "back", run={"steps": 3},
+                 cluster={"checkpoint_every_steps": 1, "max_restarts": 1,
+                          "restart_wait_seconds": wait})
+    starts = _lose_at_step_2(monkeypatch, fails=2)
+    with pytest.warns(UserWarning) as seen:
+        res = runner.invoke(app, ["train", str(path)])
+    failed = [str(w.message) for w in seen if "to start the workers again" in str(w.message)]
+    if not wait:  # one try
+        assert str(res.exception) == "no GPU found, start 2" and len(starts) == 2
+        assert not failed
+        return
+    assert res.exit_code == 0, res.exception
+    assert len(starts) == 4 and len(failed) == 2 and "no GPU found, start 3" in failed[1]
+    assert failed[0].startswith("restart 1: try 1 ")  # differs between restarts
+    run = tmp_path / "runs" / "back"
+    assert [s["step"] for s in _lines(run / "steps.jsonl")] == [1, 2, 3]
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert summary["restarts"] == [{"after_step": 1, "error": "lost a worker: simulated"}]
+
+
+@pytest.mark.parametrize("kind", ["RuntimeError", "WorkerLost"])
+def test_restart_gives_up_when_the_time_is_over(tmp_path, model_dir, monkeypatch, kind):
+    from turbo_rl.cluster.transport import WorkerLost
+
+    path = _edit(_config(tmp_path, model_dir), "gone", run={"steps": 3},
+                 cluster={"checkpoint_every_steps": 1, "max_restarts": 2,
+                          "restart_wait_seconds": 0.2})
+    error = WorkerLost if kind == "WorkerLost" else RuntimeError
+    starts = _lose_at_step_2(monkeypatch, fails=10_000, error=error)
+    with pytest.warns(UserWarning) as seen:
+        res = runner.invoke(app, ["train", str(path)])
+    assert len(starts) > 2
+    assert str(res.exception) == f"no GPU found, start {len(starts)}"
+    assert isinstance(res.exception, error)
+    said = [str(w.message) for w in seen]
+    assert any("to start the workers again" in m for m in said)
+    assert len([m for m in said if "; restart " in m]) == 1  # no second restart
+
+
+def test_first_start_is_not_retried(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+
+    starts = []
+
+    def broken(cfg, tokenizer):
+        starts.append(1)
+        raise RuntimeError("wrong config")
+
+    monkeypatch.setattr(controller, "make_backends", broken)
+    path = _edit(_config(tmp_path, model_dir), "first",
+                 cluster={"max_restarts": 1, "restart_wait_seconds": 60})
+    res = runner.invoke(app, ["train", str(path)])
+    assert str(res.exception) == "wrong config" and len(starts) == 1
+
+
+def test_workers_that_never_came_up_are_not_waited_for(tmp_path, model_dir, monkeypatch):
+    from turbo_rl import controller
+    from turbo_rl.cluster.transport import WorkerLost
+
+    starts = []
+
+    def exits(cfg, tokenizer):  # a worker process that exits during startup
+        starts.append(1)
+        raise WorkerLost("lost a worker: exited")
+
+    monkeypatch.setattr(controller, "make_backends", exits)
+    monkeypatch.setattr(controller, "RESTART_PAUSE_S", 0.01)
+    path = _edit(_config(tmp_path, model_dir), "never",
+                 cluster={"max_restarts": 1, "restart_wait_seconds": 60})
+    with pytest.warns(UserWarning, match="restart 1 of 1, from the start"):
+        res = runner.invoke(app, ["train", str(path)])
+    assert isinstance(res.exception, WorkerLost) and len(starts) == 2  # max_restarts, no wait
+
+
+@pytest.mark.parametrize("how", ["restart", "resume"])
+def test_tracker_gets_each_step_once(tmp_path, model_dir, monkeypatch, how):
+    from turbo_rl import controller
+    from turbo_rl.cluster.transport import WorkerLost
+
+    calls = []
+    fake = types.ModuleType("wandb")
+    fake.__spec__ = importlib.machinery.ModuleSpec("wandb", None)
+    fake.init = lambda **kw: _FakeRun(calls, **kw)
+    monkeypatch.setitem(sys.modules, "wandb", fake)
+    path = _edit(_config(tmp_path, model_dir), "once", run={"steps": 5, "save_final": False},
+                 cluster={"checkpoint_every_steps": 2, "max_restarts": int(how == "restart")},
+                 eval={"every_steps": 1},  # so step 3 and its eval both run twice
+                 logging={"wandb": True, "wandb_mode": "offline"})
+    run = tmp_path / "runs" / "once"
+    run_step, lost = controller.StrictScheduler.run_step, []
+
+    async def dies_once(self, step, rec):
+        if step == 4 and not lost:
+            lost.append(step)
+            raise WorkerLost("lost a worker: simulated")
+        return await run_step(self, step, rec)
+
+    def sent(prefix):
+        return [c[1] for c in calls if c[0] == "log" and any(k.startswith(prefix) for k in c[2])]
+
+    def check():
+        assert sent("reward_mean") == [1, 2, 3, 4, 5]
+        assert [s["step"] for s in _lines(run / "steps.jsonl")] == [1, 2, 3, 4, 5]
+        evals = sorted({r["step"] for r in _lines(run / "eval.jsonl")})
+        assert sent("eval/") == evals
+
+    monkeypatch.setattr(controller.StrictScheduler, "run_step", dies_once)
+    if how == "restart":
+        with pytest.warns(UserWarning, match="restart 1 of 1, from step 2"):
+            res = runner.invoke(app, ["train", str(path)], catch_exceptions=False)
+    else:
+        assert isinstance(runner.invoke(app, ["train", str(path)]).exception, WorkerLost)
+        res = runner.invoke(app, ["train", str(path), "--resume", str(run)],
+                            catch_exceptions=False)
+    assert res.exit_code == 0
+    check()
+
+    calls.clear()  # a new run in the same directory sends from step 1 again
+    assert runner.invoke(app, ["train", str(path)], catch_exceptions=False).exit_code == 0
+    check()
 
 
 def test_eval_at_start_and_weight_versions(tmp_path, model_dir):

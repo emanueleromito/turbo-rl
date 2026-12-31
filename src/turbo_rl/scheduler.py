@@ -112,7 +112,9 @@ class _Scheduler:
         return {"queue": [asdict(p) for p in problems], "next_gid": self.next_gid}
 
     def load_state_dict(self, state: dict) -> None:
-        self.queue = deque(Problem(**p) for p in state["queue"])
+        # `buffer` is there when the run was saved in carry-over mode: run those prompts first
+        waiting = [g[0]["problem"] for g in state.get("buffer", [])]
+        self.queue = deque(Problem(**p) for p in waiting + state["queue"])
         self.next_gid = state["next_gid"]
 
     def close(self) -> None:
@@ -351,6 +353,42 @@ class CarryoverScheduler(_Scheduler):
         self._zero: list[list[Rollout]] = []  # rollout.refill: dropped since the last batch
         self._closing = False  # drain(): cancelled groups keep their prompts
 
+    def state_dict(self) -> dict:
+        """The queue, and the scored groups: those waiting in the buffer (`buffer`) and those
+        refill dropped since the last batch (`zero`), as plain dicts.
+
+        Not exact: answers still being written or scored are lost, and their prompts are
+        generated again from the first token, with a new seed and the weights of the checkpoint.
+        Which groups finish first depends on timing, so a carry-over run is not repeatable even
+        without a stop. On several GPUs a saved answer may be trained on another GPU than the one
+        that wrote it."""
+        waiting = {g[0].group_id for g in self.buffer.groups}
+        problems = ([r.problem for gid, r in self.open.items() if gid not in waiting]
+                    + list(self.queue))
+        return {"queue": [asdict(p) for p in problems], "next_gid": self.next_gid,
+                "buffer": [[asdict(r) for r in g] for g in self.buffer.groups],
+                "zero": [[asdict(r) for r in g] for g in self._zero]}
+
+    def load_state_dict(self, state: dict) -> None:
+        """Into a new scheduler, after the trainer has loaded its state. A saved group that is
+        now too old, or not of `rollout.group_size`, is not kept: its prompt is queued."""
+
+        def restore(group: list[dict]) -> list[Rollout]:
+            return [Rollout(**{**r, "problem": Problem(**r["problem"])}) for r in group]
+
+        self.next_gid = state["next_gid"]
+        again = []
+        for group in map(restore, state.get("buffer", [])):
+            version = group_version(group)
+            if version < self._oldest() or len(group) != self.cfg.rollout.group_size:
+                again.append(group[0].problem)
+                continue
+            gid = group[0].group_id
+            self.open[gid] = _Run(gid, group[0].problem, version, running=False)
+            self.buffer.add(group)
+        self._zero = [restore(g) for g in state.get("zero", [])]
+        self.queue = deque(again + [Problem(**p) for p in state["queue"]])
+
     def _oldest(self) -> int:
         return self.trainer.version - self.cfg.train.max_version_lag
 
@@ -377,6 +415,9 @@ class CarryoverScheduler(_Scheduler):
 
     async def _run_group(self, run: _Run, seed: int) -> None:
         group = await self._generate(run, seed)
+        if self._closing and run.cancelled:
+            self._requeue([run.gid])  # a cut-off answer is not trained on: run the prompt again
+            return
         self._fill()
         await self._score(group)
         if group_version(group) < self._oldest():
@@ -397,6 +438,7 @@ class CarryoverScheduler(_Scheduler):
     async def run_step(self, step: int, rec) -> StepResult:
         """Run one step: wait for enough scored groups, train, sync."""
         self._begin(step)
+        self._closing = False  # run.steps may be raised after drain()
         need, start, self._stale, self._refill = (self.cfg.rollout.prompts_per_step, rec.clock(),
                                                   0, True)
         self._fill()
@@ -448,8 +490,9 @@ class CarryoverScheduler(_Scheduler):
                 raise self._error
 
     async def drain(self) -> None:
-        """Stop every running group; its prompt goes back to the queue with the next save."""
+        """Stop every running group and put its prompt back on the queue."""
         self._closing = True
+        await asyncio.sleep(0)  # the engine ignores a cancel for a group it has not seen yet
         self._cancel(list(self.open.values()))
         while self._tasks:
             await self._wait()

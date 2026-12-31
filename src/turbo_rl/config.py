@@ -49,11 +49,12 @@ class ModelConfig(_Model):
 
 class RolloutConfig(_Model):
     backend: Literal["vllm", "hf"] = "vllm"
-    group_size: int = 8
-    prompts_per_step: int = 32
+    group_size: int = Field(8, ge=2)  # a group of one has advantage 0: nothing is learned
+    prompts_per_step: int = Field(32, ge=1)
     max_new_tokens: int = 1024
     temperature: float = Field(1.0, gt=0)  # > 0: log-probs divide by it
-    over_request: float | None = None  # resolved by Config: 1.25 strict, 1.5 carryover
+    # resolved by Config: 1.25 strict, 1.5 carryover; below 1 a step waits forever
+    over_request: float | None = Field(None, ge=1)
     long_queue: bool = True
     straggler_stop: bool = False
     engine_memory_fraction: float = 0.45
@@ -78,6 +79,8 @@ class TrainConfig(_Model):
     is_weight_cap: float = 2.0
     warmup_steps: int = 0  # linear warm-up, then constant
     micro_batch: int | None = None  # completions per forward; None = the whole step
+    # also cap a forward at rows x (longest prompt + longest answer) tokens; a longer row is alone
+    micro_batch_tokens: int | None = Field(None, ge=1)
     max_grad_norm: float = 1.0
     # also forward and backward answers with zero advantage, as TRL does: same update, more work
     train_zero_advantage: bool = False
@@ -229,6 +232,10 @@ class LoggingConfig(_Model):
     mlflow_experiment: str = "turbo-rl"
     # one GPU's dense peak TFLOP/s for model.dtype, from its datasheet: summary.json then has `mfu`
     gpu_peak_tflops: float | None = None
+    # answers of the first this many trained groups of each step go to samples.jsonl; 0 = off
+    sample_groups: int = Field(0, ge=0)
+    # the same for the first this many problems per task and language of each evaluation
+    sample_eval_problems: int = Field(0, ge=0)
 
 
 class ClusterConfig(_Model):
@@ -242,6 +249,8 @@ class ClusterConfig(_Model):
     async_checkpoint: bool = False  # copy the state to the CPU, write it in a thread
     # relaunch the workers and resume from the last checkpoint when one is lost, this many times
     max_restarts: int = 0
+    # after a lost worker, keep trying to start the workers for this many seconds; 0 = one try
+    restart_wait_seconds: float = Field(0, ge=0)
 
 
 class ControlConfig(_Model):

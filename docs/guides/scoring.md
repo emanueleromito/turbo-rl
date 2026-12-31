@@ -62,7 +62,8 @@ This needs `run.save_final: true` and appends rows marked `rerun: true` to `eval
   weights. `eval.jsonl` records which (`weight_version`).
 - **Reward workers.** Answers are scored in up to 4 separate processes per machine, each with your
   tasks loaded once. An answer that takes longer than `rewards.timeout_seconds` (5) or raises an
-  error scores 0 and is counted.
+  error scores 0 and is counted. After a timeout the processes are restarted and the unfinished
+  answers are scored again.
 
 Next: [how the model learns](loss.md) from these scores. If you use the `verifiers` library, see
 [Train on a verifiers env](verifiers.md) first.

@@ -2,12 +2,15 @@
 
 Before the first update, the agreement check compares engine and trainer log-probabilities.
 Above `check.agreement_max_gap` it stops the run with `loss.mismatch: stop` (or a NaN gap) and
-only warns with `correct` or `warn`. The gap of each step is logged, with a warning above the max.
+only warns with `correct` or `warn`. It runs again on a resume or restart from a checkpoint, where
+a gap above the max only warns (a NaN gap still stops). The gap of each step is logged, with a
+warning above the max.
 
 Checkpoints hold named states (trainer, sampler, selector, scheduler, rng); a new component adds
 its own name. A lost worker raises WorkerLost; with `cluster.max_restarts` the run relaunches the
-workers and goes on from the last checkpoint. With `control.enabled`, commands from the control
-API (control.py) apply between steps.
+workers and goes on from the last checkpoint, trying the start again for up to
+`cluster.restart_wait_seconds`. With `control.enabled`, commands from the control API
+(control.py) apply between steps.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import asyncio
 import json
 import math
 import random
+import shutil
 import subprocess
 import time
 import warnings
@@ -29,7 +33,7 @@ from turbo_rl.buffer import lagged_token_share
 from turbo_rl.cluster.checkpoint import Checkpointer, load_checkpoint
 from turbo_rl.cluster.transport import WorkerLost
 from turbo_rl.control import Control, check_token
-from turbo_rl.eval import eval_sets, evaluate, split_means
+from turbo_rl.eval import eval_sets, evaluate, sample_record, split_means
 from turbo_rl.loggers import check_available, make_logger
 from turbo_rl.profiler.events import EventRecorder
 from turbo_rl.profiler.nvml import NvmlSampler
@@ -44,6 +48,7 @@ from turbo_rl.trainer.ddp import Trainer, _gaps
 SLOT_PERIOD_S = 0.1
 PAUSE_POLL_S = 0.1
 LOST_WAIT_S = 5.0  # after an error, how long to wait for the hub to see a lost worker
+RESTART_PAUSE_S = 10.0  # between two tries to start the workers again
 
 
 def check_implemented(cfg) -> None:
@@ -117,6 +122,25 @@ def make_backends(cfg, tokenizer):
     return make_engine(cfg, tokenizer), trainer
 
 
+async def _start_backends(cfg, tokenizer, wait_s: float, restart: int):
+    """`make_backends`, tried again after a failed start until `wait_s` seconds have passed.
+    The error raised after a wait has `gave_up` set: it ends the run, also if it is a WorkerLost."""
+    deadline = time.monotonic() + wait_s
+    tries = 0
+    while True:
+        try:
+            return make_backends(cfg, tokenizer)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            tries += 1
+            if time.monotonic() >= deadline:
+                e.gave_up = wait_s > 0
+                raise
+            # both numbers in the message, or Python shows a repeated warning only once
+            warnings.warn(f"restart {restart}: try {tries} to start the workers again failed: "
+                          f"{type(e).__name__}: {e}")
+        await asyncio.sleep(RESTART_PAUSE_S)
+
+
 def load_tokenizer(cfg):
     """The model's tokenizer."""
     from transformers import AutoTokenizer
@@ -145,8 +169,9 @@ async def _sample_slots(rec: EventRecorder, engine) -> None:
         await asyncio.sleep(SLOT_PERIOD_S)
 
 
-async def agreement_check(cfg, engine, trainer, problems) -> float:
-    """Mean |engine - trainer| log-probability over `check.agreement_samples` answers."""
+async def agreement_check(cfg, engine, trainer, problems, resumed: bool = False) -> float:
+    """Mean |engine - trainer| log-probability over `check.agreement_samples` answers.
+    On a `resumed` run, a gap above the maximum only warns; NaN and no tokens still stop."""
     g = cfg.rollout.group_size
     k = math.ceil(cfg.check.agreement_samples / g)
     groups = await asyncio.gather(*[
@@ -161,10 +186,12 @@ async def agreement_check(cfg, engine, trainer, problems) -> float:
     if not gap <= cfg.check.agreement_max_gap:  # also stops on NaN
         msg = (f"agreement check failed: mean |engine - trainer| log-prob {gap:.4f} nats > "
                f"{cfg.check.agreement_max_gap} over {len(gaps)} tokens of {len(done)} answers")
-        if cfg.loss.mismatch == "stop" or math.isnan(gap):
+        if math.isnan(gap) or (cfg.loss.mismatch == "stop" and not resumed):
             raise RuntimeError(msg)
-        # loss.mismatch: correct weights the loss by pi_trainer / pi_engine; warn only reports
-        warnings.warn(f"{msg}; going on with loss.mismatch={cfg.loss.mismatch}")
+        # loss.mismatch: correct weights the loss by pi_trainer / pi_engine; warn only reports.
+        # A resumed run has trained weights, and a gap that grew in training never stops a run.
+        why = "on a resumed run" if resumed else f"with loss.mismatch={cfg.loss.mismatch}"
+        warnings.warn(f"{msg}; going on {why}")
     return gap
 
 
@@ -174,6 +201,7 @@ def _step_record(cfg, step, result, queued: int) -> dict:
     scored = groups + result.zero_groups  # refill: the dropped groups count here too
     rewards = [r.reward for grp in scored for r in grp]
     same = sum(len({r.reward for r in grp}) == 1 for grp in scored)
+    logprobs = [lp for grp in scored for r in grp for lp in r.logprobs]
     gap = train_out["agreement_gap"]
     if gap is not None and gap > cfg.check.agreement_max_gap:
         warnings.warn(f"step {step}: agreement gap {gap:.4f} nats > {cfg.check.agreement_max_gap}")
@@ -184,6 +212,7 @@ def _step_record(cfg, step, result, queued: int) -> dict:
         "truncated_share": sum(r.finish_reason == "length" for r in flat) / len(flat),
         "completion_tokens_mean": sum(len(r.token_ids) for r in flat) / len(flat),
         "lagged_token_share": lagged_token_share(flat, result.version),
+        "entropy_mean": -sum(logprobs) / len(logprobs) if logprobs else None,
         **train_out,
         "weight_version": result.version,
         **result.stats(),
@@ -248,12 +277,25 @@ async def _run_step(scheduler, engine, step: int) -> tuple:
 
 
 def _save_final(trainer, path: Path) -> None:
-    """Save the full model, with the adapter merged in under LoRA. The trainer ends here."""
+    """Save the trained model. Under LoRA, the adapter goes to `adapter/` in peft's format and
+    the full model with the adapter merged in beside it; under QLoRA the adapter alone, since a
+    merge into 4-bit weights would round them. An earlier `path` is removed first, unless it is
+    the base model. The trainer ends here."""
     if hasattr(trainer, "save_pretrained"):  # cluster: a worker holds the model
         trainer.save_pretrained(path)
         return
+    # files of an earlier save with other settings would stay beside the new ones
+    if path.exists() and Path(trainer.cfg.model.name).resolve() != path.resolve():
+        shutil.rmtree(path)
     model = trainer.model
-    if hasattr(model, "merge_and_unload"):
+    if trainer.peft is not None:
+        base = trainer.cfg.model
+        lora = model.peft_config["default"]
+        lora.base_model_name_or_path, lora.revision = base.name, base.revision
+        # False: the default may query the hub to see whether the embeddings were resized
+        model.save_pretrained(path / "adapter", save_embedding_layers=False)
+        if base.quantize != "none":
+            return
         model = model.merge_and_unload()
     model.save_pretrained(path)
 
@@ -300,7 +342,8 @@ async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bo
 
 
 async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=None,
-                 control=None) -> dict:
+                 control=None, restarts=(), started: list | None = None) -> dict:
+    """One attempt of the run. `started` gets an entry each time the workers come up."""
     source = make_source(cfg)
     tasks = train_tasks(cfg, source)
     seed = cfg.tasks.problem_seed if cfg.tasks.problem_seed is not None else cfg.run.seed
@@ -319,11 +362,19 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
     ckpt = Checkpointer(run_dir, cfg.cluster.keep_checkpoints, cfg.cluster.async_checkpoint)
     try:
         pool = RewardPool(source, cfg.rewards.timeout_seconds, "answer_tag" in cfg.rewards.guards)
-        engine, trainer = make_backends(cfg, tokenizer)
+        # only a restart waits: until the workers have come up once, a wrong config must not wait
+        wait_s = cfg.cluster.restart_wait_seconds if started else 0
+        engine, trainer = await _start_backends(cfg, tokenizer, wait_s, len(restarts))
+        if started is not None:
+            started.append(True)
         if saved:
             trainer.load_state_dict(saved["trainer"])
+            # after a restart, the checkpoint can be older than a rate set through the control API
+            if control and "train.learning_rate" in control.overrides:
+                trainer.set_learning_rate(control.overrides["train.learning_rate"])
             engine.load_weights(trainer.version, trainer.weights())
-        start_gap = await agreement_check(cfg, engine, trainer, iter(make_sampler()))
+        start_gap = await agreement_check(cfg, engine, trainer, iter(make_sampler()),
+                                          resumed=saved is not None)
         startup_s = time.monotonic() - t_start - (saved["elapsed_s"] if saved else 0)
 
         def counters() -> dict:
@@ -334,6 +385,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
                     + getattr(engine, "reward_errors", 0)}
 
         steps_path, eval_path = run_dir / "steps.jsonl", run_dir / "eval.jsonl"
+        samples_path = run_dir / "samples.jsonl"
         records, evals, first = [], {}, 1
         # Named states each checkpoint holds besides the trainer's: {name: object with
         # state_dict and load_state_dict}. The data states load before the scheduler is built,
@@ -345,6 +397,8 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             rows = _keep_until(eval_path, saved["step"])
             evals = {k: split_means([r for r in rows if r["step"] == k])
                      for k in sorted({r["step"] for r in rows})}
+            if samples_path.exists():  # sampling may be off now, or have been off before
+                _keep_until(samples_path, saved["step"])
             _load_states(states, saved)
         kind = CarryoverScheduler if cfg.mode == "carryover" else StrictScheduler
         scheduler = kind(cfg, engine, trainer, iter(sampler), partial(score_group, pool, guards))
@@ -361,7 +415,11 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
 
         async def run_eval(step: int) -> None:
             # between steps nothing loads new weights: the whole eval runs on this version
-            rows = await evaluate(cfg, engine, pool, sets, step, scheduler.engine_version)
+            samples = []
+            rows = await evaluate(cfg, engine, pool, sets, step, scheduler.engine_version,
+                                  samples)
+            if samples:
+                _append(samples_path, samples)
             _append(eval_path, [{**r, "rerun": False} for r in rows])
             evals[step] = split_means(rows)
             if log:
@@ -379,6 +437,10 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             records.append({**_step_record(cfg, step, result, len(scheduler.queue)),
                             **counters(), **metrics})
             _append(steps_path, records[-1:])
+            sampled = result.groups[:cfg.logging.sample_groups]
+            if sampled:
+                _append(samples_path, [sample_record(step, None, r, r.score, r.reward)
+                                       for grp in sampled for r in grp])
             if log:
                 log.step(records[-1])
             last = step == cfg.run.steps
@@ -430,7 +492,7 @@ def _fresh_files(run_dir: Path) -> None:
     """Empty the record files and drop the checkpoints of an earlier run under this dir."""
     for name in ("steps.jsonl", "eval.jsonl"):
         (run_dir / name).write_text("", encoding="utf-8")
-    for name in ("events.jsonl", "control.jsonl"):
+    for name in ("events.jsonl", "control.jsonl", "samples.jsonl"):
         (run_dir / name).unlink(missing_ok=True)
     for old in (run_dir / "checkpoints").glob("step_*.pt"):
         old.unlink()
@@ -452,21 +514,26 @@ def train(cfg, resume=None) -> Path:
     run_dir.mkdir(parents=True, exist_ok=True)
     if saved is None:
         _fresh_files(run_dir)
+        # not in _fresh_files: a restart from step 0 goes on with the logger that is open
+        for name in ("wandb_id.txt", "mlflow_id.txt", "logged_steps.json", "summary.json"):
+            (run_dir / name).unlink(missing_ok=True)
     (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg.model_dump(), sort_keys=False),
                                          encoding="utf-8")
     log = make_logger(cfg, run_dir)
     control = None
     nvml = NvmlSampler(run_dir / "gpu.jsonl")
     nvml.start(elapsed)
-    restarts = []
+    restarts, started = [], []
     try:
         control = Control(cfg, run_dir) if cfg.control.enabled else None
         while True:
             try:
-                out = asyncio.run(_train(cfg, run_dir, t_start, saved, log, control))
+                out = asyncio.run(_train(cfg, run_dir, t_start, saved, log, control,
+                                         restarts, started))
                 break
             except WorkerLost as e:
-                if len(restarts) >= cfg.cluster.max_restarts:
+                # gave_up: the last try of a wait, already counted in this restart
+                if getattr(e, "gave_up", False) or len(restarts) >= cfg.cluster.max_restarts:
                     raise
                 saved = load_checkpoint(run_dir)
                 at = saved["step"] if saved else 0

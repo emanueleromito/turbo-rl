@@ -21,6 +21,8 @@ rewards:
 
 - The prompt and system prompt come from the env. Its rubric scores the whole reply, so the
   `answer_tag`, `format_bonus` and `min_working` guards are refused.
+- A reply that hit the token limit has `state["is_truncated"]` true, in training and evaluation.
+  The env's rubric decides what it is worth; turbo-rl does not change the score.
 - Evaluation uses the env's eval dataset. If it has none, `holdout` keeps the last training rows
   for evaluation.
 - Envs whose eval set comes from the training split (such as `dolci-ifeval-env`) need
@@ -30,7 +32,8 @@ rewards:
 - Refused: multi-turn, tool and image envs, rubrics that score a whole group, and
   `tasks.difficulty` other than 0.
 - Envs with an LLM judge are refused unless `tasks.verifiers.allow_judge: true`. Every answer
-  then costs one paid API call (and may need a larger `rewards.timeout_seconds`), and the judge's
+  then costs one paid API call (and may need a larger `rewards.timeout_seconds`; after a timeout,
+  unfinished answers are scored again, which can repeat their calls), and the judge's
   output becomes training signal. Check the judge model's licence and terms, and record which
   model judged.
 

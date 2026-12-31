@@ -10,8 +10,13 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - The mismatch correction (`loss.mismatch: correct`) on a real vLLM run.
 - Any loss variant, refill, the adaptive selector or the curriculum on held-out accuracy.
 - Whether speculative decoding (`rollout.speculative_ngram_tokens`) helps.
+- GPU memory use and step time with a token budget per micro-batch (`train.micro_batch_tokens`).
+- Saving a QLoRA adapter from real 4-bit weights, and `turbo-rl eval` on it. The CPU tests stand in
+  float weights for the 4-bit base and use the `hf` engine.
+- Resuming a carry-over run with its saved answers on the vLLM engine.
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`.
+- Waiting for a real machine that went away (`cluster.restart_wait_seconds`).
 
 ## Speed
 
@@ -44,7 +49,8 @@ is left is rounding in the two forward passes, which code cannot remove.
 
 - The check before the first update stops the run when the gap is above
   `check.agreement_max_gap` (0.02 nats) and `loss.mismatch` is `stop` (the default), or when the
-  gap is NaN. With `correct` or `warn`, it only warns. The gap of each later step is logged and
+  gap is NaN. With `correct` or `warn`, it only warns. It runs again on a resume or restart from a
+  checkpoint, where a gap above the limit only warns. The gap of each later step is logged and
   never stops the run.
 - bf16 can fail the check on small models: the gap was 0.028 to 0.029 on Qwen3-0.6B-Base, against
   0.0036 with fp16.
@@ -70,15 +76,22 @@ is left is rounding in the two forward passes, which code cannot remove.
 ## Failures, checkpoints and control
 
 - A lost worker stops the run. With `cluster.max_restarts` (0 by default) the controller restarts
-  all workers, not only the lost one, and resumes from the last checkpoint, so the steps since
-  then are trained again. It does not wait for a machine to come back: on `ssh` or `slurm` the
-  same hosts must still be reachable. A W&B run receives the repeated steps twice.
+  the workers and resumes from the last checkpoint, so the steps since then are trained again. On
+  `ssh` or `slurm` the restart uses the same hosts. `cluster.restart_wait_seconds` (0 by default)
+  sets how long it keeps trying while one of them is away.
+- Restarting only the lost worker is not built. All workers share one torch process group, which
+  cannot take a replacement, and the vLLM engine lives in the same process and uses that group. A
+  replacement has to load the model from the start anyway and the others would wait for it, so all
+  of them are started again.
 - Checkpoints are stored on the run dir's disk only; S3 or GCS is not built.
-- A carry-over checkpoint does not hold the answers waiting in the buffer. After a resume their
-  prompts are generated again, so the run can differ from one that never stopped. Strict mode
-  resumes exactly.
+- A carry-over run does not resume exactly. Answers still being written or scored at the save are
+  lost, and their prompts are generated again from the first token, with a new seed and the weights
+  of the checkpoint. Which groups finish first depends on timing, so a carry-over run is not
+  repeatable even without a stop. On several GPUs a saved answer may be trained on another GPU than
+  the one that wrote it. Strict mode resumes exactly.
 - The control API changes keys from the next step on. Only `train.learning_rate` is kept in the
-  checkpoint. Setting `run.steps` to a step already passed ends the run after the current step,
+  checkpoint. After an automatic restart the changes stay in effect, also for the repeated steps
+  that first ran before the change. Setting `run.steps` to a step already passed ends the run after the current step,
   without the final evaluation.
 
 ## Measurement
@@ -92,4 +105,4 @@ is left is rounding in the two forward passes, which code cannot remove.
 - One prompt, one answer. Multi-turn tasks, tools and agents are not supported yet; the plan is in the
   [roadmap](roadmap.md#multi-turn-tasks).
 - verifiers envs: single-turn only. Tool, image, multi-turn and group-scored envs are refused.
-  `is_truncated` is always passed as False, so in eval a truncated reply can still score.
+  An env that ignores the `is_truncated` flag can still score a cut-off reply.

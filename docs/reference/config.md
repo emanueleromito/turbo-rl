@@ -29,6 +29,9 @@ These are checked when the config loads (`config.py`):
 - `loss.clip_low`, `loss.clip_high`, `loss.overlong_buffer`, `loss.length_penalty` and
   `loss.max_staleness` must be >= 0.
 - `eval.every_steps`, `cluster.checkpoint_every_steps` and `rollout.temperature` must be above 0.
+- `rollout.group_size` must be >= 2, `rollout.prompts_per_step` >= 1, and `rollout.over_request`
+  >= 1 when set.
+- `cluster.restart_wait_seconds` must be >= 0.
 - `loss.overlong_buffer` must be below `rollout.max_new_tokens`.
 
 These are checked when the run starts (`controller.check_implemented` and the components):
@@ -127,6 +130,7 @@ column is YAML `null` (Python `None`).
 | `train.is_weight_cap` | `float` | `2.0` | cap of the decoupled-loss weight for lagged answers (carryover) |
 | `train.warmup_steps` | `int` | `0` | linear warm-up, then constant |
 | `train.micro_batch` | `int \| None` | `null` | completions per forward; None = the whole step |
+| `train.micro_batch_tokens` | `int \| None` | `null` | also cap a forward at rows x (longest prompt + longest answer) tokens; a longer row is alone |
 | `train.max_grad_norm` | `float` | `1.0` | gradient norm clip |
 | `train.train_zero_advantage` | `bool` | `false` | also forward and backward zero-advantage answers, as TRL does |
 
@@ -238,6 +242,8 @@ column is YAML `null` (Python `None`).
 | `logging.mlflow_tracking_uri` | `str \| None` | `null` | None = MLflow's own default |
 | `logging.mlflow_experiment` | `str` | `turbo-rl` | MLflow experiment name |
 | `logging.gpu_peak_tflops` | `float \| None` | `null` | one GPU's dense peak TFLOP/s for model.dtype; adds `mfu` to summary.json |
+| `logging.sample_groups` | `int` | `0` | answers of the first this many trained groups of each step go to samples.jsonl; 0 = off |
+| `logging.sample_eval_problems` | `int` | `0` | the same for the first this many problems per task and language of each evaluation |
 
 ### cluster
 
@@ -251,6 +257,7 @@ column is YAML `null` (Python `None`).
 | `cluster.keep_checkpoints` | `int` | `1` | newest files kept; 2 or more lets a resume skip a damaged one |
 | `cluster.async_checkpoint` | `bool` | `false` | copy the state to the CPU, write it in a thread |
 | `cluster.max_restarts` | `int` | `0` | times the workers are relaunched from the last checkpoint when one is lost |
+| `cluster.restart_wait_seconds` | `float` | `0` | after a lost worker, keep trying to start the workers for this many seconds; 0 = one try |
 
 ### control
 

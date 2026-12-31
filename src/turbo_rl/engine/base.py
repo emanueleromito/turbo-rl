@@ -16,6 +16,7 @@ class Rollout:
     - `version`: the weight version that generated it.
     - `finish_reason`: `stop`, `length` (token limit) or `cancelled`.
     - `reward`: set when it is scored. `in_loss`: False leaves it out of training.
+    - `score`: the checker's score before the guards, None if it was not scored.
     """
 
     problem: Problem
@@ -27,6 +28,7 @@ class Rollout:
     finish_reason: str  # 'stop' | 'length' | 'cancelled'
     reward: float | None = None
     in_loss: bool = True
+    score: float | None = None
 
 
 class Engine(Protocol):

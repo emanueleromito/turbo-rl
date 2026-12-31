@@ -79,6 +79,87 @@ def test_micro_batches_are_sorted_by_length(tokenizer, monkeypatch):
     _assert_same(_weights(one), _weights(two), 1e-5)
 
 
+@pytest.mark.parametrize("budget", ["one token", "two rows", "everything"])
+def test_token_budget_bounds_micro_batches(tokenizer, budget, monkeypatch):
+    """No micro-batch of more than one row is over the budget after padding, and the gradients
+    are those of the fixed-size path."""
+    monkeypatch.setattr(torch, "autocast", lambda *a, **kw: contextlib.nullcontext())
+    from turbo_rl.trainer import ddp
+
+    rollouts, adv = _batch()
+    prompt = len(ddp.encode_prompt(tokenizer, rollouts[0].problem, False))
+    # forwarded rows have 2, 3, 5 and 7 completion tokens
+    tokens = {"one token": 1, "two rows": 2 * (prompt + 3), "everything": 10**6}[budget]
+    fixed = _trainer(tokenizer, max_grad_norm=1e9)
+    budgeted = _trainer(tokenizer, max_grad_norm=1e9, micro_batch=None,
+                        micro_batch_tokens=tokens)
+    want, out_want = _step_grads(fixed, rollouts, adv)
+
+    shapes, collate = [], ddp.collate
+
+    def spy(*a, **kw):
+        out = collate(*a, **kw)
+        shapes.append((out[0].size(0), out[0].size(1) + out[2].size(1)))
+        return out
+
+    monkeypatch.setattr(ddp, "collate", spy)
+    got, out_got = _step_grads(budgeted, rollouts, adv)
+    assert all(n == 1 or n * width <= tokens for n, width in shapes)
+    sizes = [n for n, _ in shapes]
+    assert sum(sizes) == out_got["forwarded_rollouts"] == 4
+    if budget == "one token":
+        assert sizes == [1, 1, 1, 1]
+    elif budget == "two rows":
+        assert sizes[0] == 2 and len(sizes) > 1
+    else:
+        assert sizes == [4]
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol=0, atol=1e-5)
+    assert out_got == pytest.approx(out_want, abs=1e-3)
+
+
+def test_token_budget_keeps_the_row_cap_and_the_order_of_logps(tokenizer, monkeypatch):
+    monkeypatch.setattr(torch, "autocast", lambda *a, **kw: contextlib.nullcontext())
+    rollouts, _ = _batch()
+    plain = _trainer(tokenizer)
+    both = _trainer(tokenizer, micro_batch_tokens=10**6)
+    assert [len(mb) for mb in both._micro_batches(rollouts)] == [2, 2, 2]
+    tight = _trainer(tokenizer, micro_batch=None, micro_batch_tokens=1)
+    for a, b in zip(tight.logps(rollouts[::-1]), plain.logps(rollouts[::-1])):
+        assert a == pytest.approx(b, abs=1e-5)
+
+
+def _dropout_model(tokenizer, arch):
+    """A tiny random model whose config has dropout above 0: GPT-2 has `nn.Dropout` modules (0.1
+    by default), Qwen3 an `attention_dropout` number."""
+    from transformers import GPT2Config, GPT2LMHeadModel
+
+    torch.manual_seed(0)
+    if arch == "gpt2":
+        return GPT2LMHeadModel(GPT2Config(
+            vocab_size=len(tokenizer), n_embd=32, n_layer=2, n_head=4, n_positions=1024,
+            eos_token_id=tokenizer.eos_token_id, bos_token_id=tokenizer.eos_token_id))
+    model = make_model(tokenizer)
+    for layer in model.model.layers:
+        layer.self_attn.attention_dropout = 0.5
+    return model
+
+
+@pytest.mark.parametrize("arch", ["gpt2", "qwen3"])
+@pytest.mark.parametrize("lora", [False, True])
+@pytest.mark.parametrize("checkpointing", [False, True])
+def test_logps_run_without_dropout(tokenizer, arch, lora, checkpointing):
+    cfg = Config.model_validate({"model": {"lora": {"enabled": lora, "rank": 4, "alpha": 8},
+                                           "gradient_checkpointing": checkpointing},
+                                 "train": {"micro_batch": 2}})
+    trainer = Trainer(cfg, tokenizer, _dropout_model(tokenizer, arch))
+    rollouts, _ = _batch()
+    assert trainer.model.training
+    first, second = trainer.logps(rollouts), trainer.logps(rollouts)
+    trainer.model.eval()
+    assert first == second == trainer.logps(rollouts)
+
+
 def _fp16_trainer(tokenizer, **train):
     cfg = Config.model_validate({"model": {"dtype": "fp16"},
                                  "train": {"learning_rate": 1e-3, "micro_batch": 2, **train}})

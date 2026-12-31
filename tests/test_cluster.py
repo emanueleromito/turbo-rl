@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -22,7 +23,7 @@ from turbo_rl.engine.base import Rollout
 from turbo_rl.tasks.base import Problem
 from turbo_rl.trainer.ddp import Trainer
 
-PROBLEM = Problem("add", 3, "en", "[en] add: 3+3=?", "Answer in <answer></answer>.")
+PROBLEM = Problem("add", 3, "en", 0, "[en] add: 3+3=?", "Answer in <answer></answer>.")
 
 
 def _config(tmp_path, model_dir, **cluster):
@@ -42,9 +43,10 @@ def _config(tmp_path, model_dir, **cluster):
 
 def _alive(pid: int) -> bool:
     if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True,
-                             text=True).stdout
-        return str(pid) in out.split()
+        # bytes: tasklist's messages are localized, in a code page text mode may fail to decode
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                             capture_output=True).stdout
+        return str(pid).encode() in out.split()
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -234,6 +236,35 @@ def launcher_port():
     from turbo_rl.cluster.worker import _free_port
 
     return _free_port()
+
+
+def test_failed_start_leaves_no_process_and_a_free_port(tmp_path, model_dir, monkeypatch):
+    """One worker dies while the other is still starting: both are gone afterwards."""
+    hosts = tmp_path / "hosts"
+    hosts.write_text("127.0.0.1\nlocalhost\n")
+    started = []
+
+    class Seen(launcher.Processes):
+        def stop(self, timeout_s):
+            started.extend(proc for _, proc in self.running)
+            super().stop(timeout_s)
+
+    def fake_ssh(host, argv):
+        code = "import sys, time; sys.stdin.readline(); time.sleep(float(sys.argv[1]))"
+        return [sys.executable, "-c", code, "0" if host == "localhost" else "600"]
+
+    monkeypatch.setattr(launcher, "Processes", Seen)
+    monkeypatch.setattr(launcher, "ssh_command", fake_ssh)
+    monkeypatch.setattr(launcher, "gpu_count", lambda host: 1)
+    monkeypatch.setattr(launcher, "STOP_TIMEOUT_S", 1.0)
+    port = launcher_port()
+    cfg = _config(tmp_path, model_dir, launcher="ssh", hosts_file=str(hosts),
+                  controller_port=port)
+    with pytest.raises(RuntimeError, match="lost a worker"):
+        make_cluster(cfg)
+    assert len(started) == 2 and all(proc.poll() is not None for proc in started)
+    with socket.socket() as s:
+        s.bind(("0.0.0.0", port))
 
 
 def test_two_ranks_match_one_process(tmp_path, model_dir):

@@ -50,8 +50,7 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 
 **Operations**
 
-- Checkpoints on S3 or GCS, sharded checkpoints, and carry-over checkpoints that keep the buffered
-  answers instead of generating them again.
+- Checkpoints on S3 or GCS, and sharded checkpoints.
 - SwanLab logging, a static HTML report, a dashboard with a token trace viewer, and heartbeats
   (verl, prime-rl).
 
@@ -70,10 +69,14 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | Importance-sampling correction for the engine/trainer mismatch (TIS, MIS, IcePop) | [How the model learns](guides/loss.md) |
 | Dr.GRPO, DAPO Clip-Higher and overlong shaping, CISPO, SAPO, length penalty | [Loss variants](guides/loss-variants.md) |
 | Mismatch KL per staleness bin, `loss.max_staleness` | [How the model learns](guides/loss.md) |
+| Token budget per training micro-batch (`train.micro_batch_tokens`) | [How the model learns](guides/loss.md#settings-to-know) |
 | Refill (DAPO dynamic sampling) and a pass-rate curriculum | [Choosing the problems](guides/prompts.md) |
 | Exact resume in strict mode, background checkpoints, worker restarts | [Checkpoints and restarts](guides/resume.md) |
+| Carry-over checkpoints that keep the buffered answers | [Checkpoints and restarts](guides/resume.md) |
 | Live control API | [Change a run while it trains](guides/control.md) |
 | W&B, TensorBoard and MLflow logging | [Follow a run](guides/logging.md) |
+| Sample of training and eval answers with their rewards | [Run files](reference/files.md#samplesjsonl) |
+| Entropy estimate of the sampled answers in every step | [Run files](reference/files.md#stepsjsonl) |
 | Evaluation pinned to one weight version | [Scoring and evaluation](guides/scoring.md#in-detail) |
 | QLoRA (does not pass the agreement check yet) | [LoRA and QLoRA](guides/lora.md#qlora) |
 | Single-turn verifiers envs | [Train on a verifiers env](guides/verifiers.md) |

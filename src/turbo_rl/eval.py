@@ -33,10 +33,21 @@ def eval_sets(cfg, source, train_tasks: list[str]) -> list[tuple[str, object, li
     return out
 
 
-async def evaluate(cfg, engine, pool, sets, step: int, version: int | None = None) -> list[dict]:
+def sample_record(step: int, split: str | None, r, score: float | None, reward: float) -> dict:
+    """One line of samples.jsonl; `split` is None for a training answer."""
+    return {"step": step, "split": split, "task": r.problem.task, "seed": r.problem.seed,
+            "language": r.problem.language, "text": r.text, "task_reward": score,
+            "reward": reward, "tokens": len(r.token_ids), "finish_reason": r.finish_reason,
+            "weight_version": r.version}
+
+
+async def evaluate(cfg, engine, pool, sets, step: int, version: int | None = None,
+                   samples: list[dict] | None = None) -> list[dict]:
     """One row per (split, task, language): {step, weight_version, split, task, language, n,
     accuracy}. `version` is the weight version the engine serves; the caller loads no new
-    weights until this returns, so every answer of one eval comes from that version."""
+    weights until this returns, so every answer of one eval comes from that version.
+    A `samples` list gets the records of the first `logging.sample_eval_problems` answers of
+    each row."""
     max_new = cfg.eval.max_new_tokens or cfg.rollout.max_new_tokens
     rows = []
     gid = -1  # negative group ids never collide with training groups
@@ -45,11 +56,15 @@ async def evaluate(cfg, engine, pool, sets, step: int, version: int | None = Non
         for p in problems:
             jobs.append(engine.generate(p, 1, gid, 0, greedy=True, max_new_tokens=max_new))
             gid -= 1
-        texts = [g[0].text for g in await asyncio.gather(*jobs)]
-        scores = await asyncio.to_thread(pool.score, list(zip(problems, texts)), source)
+        answers = [g[0] for g in await asyncio.gather(*jobs)]
+        items = [(p, a.text, a.finish_reason == "length") for p, a in zip(problems, answers)]
+        scores = await asyncio.to_thread(pool.score, items, source)
         cells = defaultdict(list)
-        for p, s in zip(problems, scores):
-            cells[(p.task, p.language)].append(s)
+        for p, a, s in zip(problems, answers, scores):
+            cell = cells[(p.task, p.language)]
+            if samples is not None and len(cell) < cfg.logging.sample_eval_problems:
+                samples.append(sample_record(step, split, a, s, s))  # no guards in evaluation
+            cell.append(s)
         rows += [{"step": step, "weight_version": version, "split": split, "task": t,
                   "language": lang, "n": len(v), "accuracy": sum(v) / len(v)}
                  for (t, lang), v in sorted(cells.items())]
