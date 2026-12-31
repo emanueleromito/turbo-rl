@@ -40,13 +40,16 @@ These are checked when the run starts (`controller.check_implemented` and the co
 - `rollout.speculative_ngram_tokens` must be >= 0, and above 0 it needs `rollout.backend: vllm`.
 - `cluster.keep_checkpoints >= 1` and `cluster.max_restarts >= 0`.
 - `control.enabled: true` needs the token in the environment variable `TURBO_RL_TOKEN`.
-- `logging.wandb`, `logging.tensorboard` and `logging.mlflow` need their package installed.
+- `logging.wandb`, `logging.tensorboard`, `logging.mlflow` and `logging.swanlab` need their package
+  installed.
 - `tasks.source: jsonl` needs `tasks.path`.
 - `tasks.source: verifiers` needs `tasks.verifiers.env`, `tasks.difficulty: 0`, and
   `tasks.verifiers.allow_judge: true` for an env with an LLM judge.
 - `tasks.curriculum.promote: true` needs at least one task with `tasks.difficulty >= 1`.
-- `cluster.launcher: ssh` needs `cluster.hosts_file`; `external` needs `cluster.workers` and
-  `TURBO_RL_TOKEN`.
+- `cluster.launcher: ssh` needs `cluster.hosts_file`; `ray` needs `cluster.workers` and the `ray`
+  package; `kubernetes` needs `cluster.workers`, `cluster.pod_template` and the `kubectl` command;
+  `external` needs `cluster.workers` and `TURBO_RL_TOKEN`; `skypilot` needs `TURBO_RL_TOKEN`, and
+  `cluster.workers` outside a SkyPilot task.
 - `model.quantize: nf4` needs a CUDA GPU.
 - A task in `tasks.held_out_tasks` is never used for training.
 
@@ -241,21 +244,29 @@ column is YAML `null` (Python `None`).
 | `logging.mlflow` | `bool` | `false` | mirror steps.jsonl and eval.jsonl to MLflow |
 | `logging.mlflow_tracking_uri` | `str \| None` | `null` | None = MLflow's own default |
 | `logging.mlflow_experiment` | `str` | `turbo-rl` | MLflow experiment name |
+| `logging.swanlab` | `bool` | `false` | mirror steps.jsonl and eval.jsonl to SwanLab |
+| `logging.swanlab_project` | `str` | `turbo-rl` | SwanLab project |
+| `logging.swanlab_workspace` | `str \| None` | `null` | SwanLab workspace; None = your default |
+| `logging.swanlab_mode` | `Literal["online", "offline", "local"]` | `online` | SwanLab mode |
 | `logging.gpu_peak_tflops` | `float \| None` | `null` | one GPU's dense peak TFLOP/s for model.dtype; adds `mfu` to summary.json |
 | `logging.sample_groups` | `int` | `0` | answers of the first this many trained groups of each step go to samples.jsonl; 0 = off |
 | `logging.sample_eval_problems` | `int` | `0` | the same for the first this many problems per task and language of each evaluation |
+| `logging.sample_tokens` | `bool` | `false` | samples.jsonl also gets each answer's tokens and log-probs |
 
 ### cluster
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `cluster.launcher` | `Literal["local", "ssh", "slurm", "external"]` | `local` | how workers start: `local`, `ssh`, `slurm`, or `external` |
+| `cluster.launcher` | `Literal["local", "ssh", "slurm", "ray", "kubernetes", "external", "skypilot"]` | `local` | how workers start: `local`, `ssh`, `slurm`, `ray`, `kubernetes`, `external`, or `skypilot` |
 | `cluster.hosts_file` | `str \| None` | `null` | ssh: file with one host per line (`#` lines skipped) |
-| `cluster.workers` | `int \| None` | `null` | external only: how many workers to wait for |
+| `cluster.workers` | `int \| None` | `null` | external, ray, kubernetes, skypilot: how many workers, one per GPU; skypilot: null = the task's GPUs |
 | `cluster.controller_port` | `int` | `5555` | port workers connect to (cluster mode) |
+| `cluster.controller_address` | `str \| None` | `null` | ray, kubernetes: the host name or address of this machine that workers connect to; null = found automatically |
+| `cluster.pod_template` | `str \| None` | `null` | kubernetes: YAML file with a `kind: Pod`; its first container becomes the worker |
 | `cluster.checkpoint_every_steps` | `int` | `50` | write a checkpoint every this many steps |
 | `cluster.keep_checkpoints` | `int` | `1` | newest files kept; 2 or more lets a resume skip a damaged one |
 | `cluster.async_checkpoint` | `bool` | `false` | copy the state to the CPU, write it in a thread |
+| `cluster.checkpoint_url` | `str \| None` | `null` | also copy checkpoints under this address, for example s3://bucket/runs or gs://bucket/runs |
 | `cluster.max_restarts` | `int` | `0` | times the workers are relaunched from the last checkpoint when one is lost |
 | `cluster.restart_wait_seconds` | `float` | `0` | after a lost worker, keep trying to start the workers for this many seconds; 0 = one try |
 

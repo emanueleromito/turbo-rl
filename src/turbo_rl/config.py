@@ -230,23 +230,38 @@ class LoggingConfig(_Model):
     mlflow: bool = False
     mlflow_tracking_uri: str | None = None  # None = MLflow's own default
     mlflow_experiment: str = "turbo-rl"
+    swanlab: bool = False  # mirror steps.jsonl and eval.jsonl to SwanLab
+    swanlab_project: str = "turbo-rl"  # SwanLab project
+    swanlab_workspace: str | None = None  # SwanLab workspace; None = your default
+    swanlab_mode: Literal["online", "offline", "local"] = "online"  # SwanLab mode
     # one GPU's dense peak TFLOP/s for model.dtype, from its datasheet: summary.json then has `mfu`
     gpu_peak_tflops: float | None = None
     # answers of the first this many trained groups of each step go to samples.jsonl; 0 = off
     sample_groups: int = Field(0, ge=0)
     # the same for the first this many problems per task and language of each evaluation
     sample_eval_problems: int = Field(0, ge=0)
+    sample_tokens: bool = False  # samples.jsonl also gets each answer's tokens and log-probs
 
 
 class ClusterConfig(_Model):
-    # external: start no workers; `workers` of them connect with the token in TURBO_RL_TOKEN
-    launcher: Literal["local", "ssh", "slurm", "external"] = "local"
+    # external, skypilot: start no workers; they connect with the token in TURBO_RL_TOKEN
+    # one line: scripts/gen_config_docs.py copies the type as written
+    launcher: Literal["local", "ssh", "slurm", "ray", "kubernetes", "external", "skypilot"] = "local"  # noqa: E501
     hosts_file: str | None = None
-    workers: int | None = None  # external only: how many workers to wait for
+    # external, ray, kubernetes, skypilot: how many workers, one per GPU;
+    # skypilot: null = the task's GPUs
+    workers: int | None = None
     controller_port: int = 5555
+    # ray, kubernetes: the host name or address of this machine that workers connect to;
+    # null = found automatically
+    controller_address: str | None = None
+    # kubernetes: YAML file with a `kind: Pod`; its first container becomes the worker
+    pod_template: str | None = None
     checkpoint_every_steps: int = Field(50, gt=0)
     keep_checkpoints: int = 1  # newest files kept; 2 or more lets a resume skip a damaged one
     async_checkpoint: bool = False  # copy the state to the CPU, write it in a thread
+    # also copy checkpoints under this address, for example s3://bucket/runs or gs://bucket/runs
+    checkpoint_url: str | None = None
     # relaunch the workers and resume from the last checkpoint when one is lost, this many times
     max_restarts: int = 0
     # after a lost worker, keep trying to start the workers for this many seconds; 0 = one try

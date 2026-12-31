@@ -1,0 +1,40 @@
+# A SkyPilot task that trains on 2 machines. Start it from the root of the turbo-rl checkout:
+#
+#   export TURBO_RL_TOKEN=...   # any long random string
+#   sky launch -c NAME --secret TURBO_RL_TOKEN examples/skypilot.yaml
+#
+# The machines cost money until you run `sky down NAME`, also after the task has ended.
+#
+# Put your config in my_run.yaml at the root of the checkout, with:
+#
+#   cluster: {launcher: skypilot}
+#
+# If the machines can be taken back (spot), also set cluster.checkpoint_url to a bucket and
+# install s3fs or gcsfs in `setup`.
+
+num_nodes: 2
+
+resources:
+  accelerators: A100:1  # GPU type and count per machine: change it to what you want
+
+workdir: .
+
+secrets:
+  TURBO_RL_TOKEN: null  # no value here: pass it with --secret
+
+setup: |
+  pip install uv
+  [ -d ~/turbo-rl-venv ] || uv venv --python 3.12 ~/turbo-rl-venv
+  source ~/turbo-rl-venv/bin/activate
+  uv pip install -e .
+
+run: |
+  source ~/turbo-rl-venv/bin/activate
+  HEAD=$(echo "$SKYPILOT_NODE_IPS" | head -n1)
+  if [ "$SKYPILOT_NODE_RANK" = "0" ]; then
+    # the first machine also runs the controller; its exit code is the task's
+    turbo-rl worker --controller "$HEAD:5555" --gpu all --wait 600 &
+    turbo-rl train my_run.yaml --resume auto
+  else
+    turbo-rl worker --controller "$HEAD:5555" --gpu all --wait 600
+  fi

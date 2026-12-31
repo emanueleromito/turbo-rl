@@ -14,6 +14,14 @@ Where the GPU time goes, and where the numbers are sent.
 
 ::: turbo_rl.profiler.summary
 
+## report
+
+::: turbo_rl.report
+
+## dashboard
+
+::: turbo_rl.dashboard
+
 ## loggers
 
 ::: turbo_rl.loggers
@@ -21,3 +29,7 @@ Where the GPU time goes, and where the numbers are sent.
 ## wandb_log
 
 ::: turbo_rl.wandb_log
+
+## heartbeat
+
+::: turbo_rl.heartbeat

@@ -33,16 +33,23 @@ def eval_sets(cfg, source, train_tasks: list[str]) -> list[tuple[str, object, li
     return out
 
 
-def sample_record(step: int, split: str | None, r, score: float | None, reward: float) -> dict:
-    """One line of samples.jsonl; `split` is None for a training answer."""
-    return {"step": step, "split": split, "task": r.problem.task, "seed": r.problem.seed,
-            "language": r.problem.language, "text": r.text, "task_reward": score,
-            "reward": reward, "tokens": len(r.token_ids), "finish_reason": r.finish_reason,
-            "weight_version": r.version}
+def sample_record(step: int, split: str | None, r, score: float | None, reward: float,
+                  tokenizer=None) -> dict:
+    """One line of samples.jsonl; `split` is None for a training answer. With a `tokenizer`, the
+    line also has the answer's tokens and their log-probs."""
+    out = {"step": step, "split": split, "task": r.problem.task, "seed": r.problem.seed,
+           "language": r.problem.language, "text": r.text, "task_reward": score,
+           "reward": reward, "tokens": len(r.token_ids), "finish_reason": r.finish_reason,
+           "weight_version": r.version}
+    if tokenizer is not None:
+        # `tokens` is the answer length already, so the token texts need their own name
+        out["token_texts"] = [tokenizer.decode([i]) for i in r.token_ids]
+        out["logprobs"] = [round(lp, 4) for lp in r.logprobs]
+    return out
 
 
 async def evaluate(cfg, engine, pool, sets, step: int, version: int | None = None,
-                   samples: list[dict] | None = None) -> list[dict]:
+                   samples: list[dict] | None = None, tokenizer=None) -> list[dict]:
     """One row per (split, task, language): {step, weight_version, split, task, language, n,
     accuracy}. `version` is the weight version the engine serves; the caller loads no new
     weights until this returns, so every answer of one eval comes from that version.
@@ -63,7 +70,8 @@ async def evaluate(cfg, engine, pool, sets, step: int, version: int | None = Non
         for p, a, s in zip(problems, answers, scores):
             cell = cells[(p.task, p.language)]
             if samples is not None and len(cell) < cfg.logging.sample_eval_problems:
-                samples.append(sample_record(step, split, a, s, s))  # no guards in evaluation
+                # no guards in evaluation
+                samples.append(sample_record(step, split, a, s, s, tokenizer))
             cell.append(s)
         rows += [{"step": step, "weight_version": version, "split": split, "task": t,
                   "language": lang, "n": len(v), "accuracy": sum(v) / len(v)}

@@ -10,7 +10,8 @@ Checkpoints hold named states (trainer, sampler, selector, scheduler, rng); a ne
 its own name. A lost worker raises WorkerLost; with `cluster.max_restarts` the run relaunches the
 workers and goes on from the last checkpoint, trying the start again for up to
 `cluster.restart_wait_seconds`. With `control.enabled`, commands from the control API
-(control.py) apply between steps.
+(control.py) apply between steps. With `TURBO_RL_HEARTBEAT_URL`, a monitoring address is
+requested as the run makes progress (heartbeat.py).
 """
 
 from __future__ import annotations
@@ -31,9 +32,11 @@ import yaml
 
 from turbo_rl.buffer import lagged_token_share
 from turbo_rl.cluster.checkpoint import Checkpointer, load_checkpoint
+from turbo_rl.cluster.remote import RemoteRun
 from turbo_rl.cluster.transport import WorkerLost
 from turbo_rl.control import Control, check_token
 from turbo_rl.eval import eval_sets, evaluate, sample_record, split_means
+from turbo_rl.heartbeat import Heartbeat, url_from_env
 from turbo_rl.loggers import check_available, make_logger
 from turbo_rl.profiler.events import EventRecorder
 from turbo_rl.profiler.nvml import NvmlSampler
@@ -51,15 +54,32 @@ LOST_WAIT_S = 5.0  # after an error, how long to wait for the hub to see a lost 
 RESTART_PAUSE_S = 10.0  # between two tries to start the workers again
 
 
+def make_remote(cfg) -> RemoteRun | None:
+    """The run's folder under `cluster.checkpoint_url`, or None without that key."""
+    if cfg.cluster.checkpoint_url is None:
+        return None
+    return RemoteRun(cfg.cluster.checkpoint_url, cfg.run.name, cfg.cluster.keep_checkpoints)
+
+
 def check_implemented(cfg) -> None:
     """Fail at start for settings that cannot run."""
     check_available(cfg)
+    url_from_env()  # a bad heartbeat address fails here
     if cfg.control.enabled:
         check_token()
     if cfg.cluster.keep_checkpoints < 1:
         raise ValueError("cluster.keep_checkpoints must be >= 1")
     if cfg.cluster.max_restarts < 0:
         raise ValueError("cluster.max_restarts must be >= 0")
+    make_remote(cfg)  # a missing package fails here
+    if cfg.cluster.launcher == "ray":
+        from turbo_rl.cluster.ray_launcher import check_ray
+
+        check_ray(cfg)
+    if cfg.cluster.launcher == "kubernetes":
+        from turbo_rl.cluster.kubernetes import check_kubernetes
+
+        check_kubernetes(cfg)
     if cfg.mode == "carryover" and not (cfg.model.lora.enabled or cfg.train.carryover_drain):
         raise ValueError("mode carryover needs model.lora.enabled or train.carryover_drain: "
                          "running answers finish on the weights they started with")
@@ -316,7 +336,8 @@ def _apply(cfg, trainer, changes: dict) -> None:
             trainer.set_learning_rate(value)
 
 
-async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bool) -> bool:
+async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bool,
+                         heartbeat: Heartbeat) -> bool:
     """Apply the control commands that came in during the step; hold here while paused.
     Returns whether a checkpoint of `step` exists now."""
     control.step = step
@@ -338,12 +359,15 @@ async def _between_steps(control, cfg, trainer, step: int, checkpoint, saved: bo
         if not paused:
             paused = True
             control.log(step, "pause")
+        heartbeat.beat()  # a paused run is alive
         await asyncio.sleep(PAUSE_POLL_S)
 
 
 async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=None,
-                 control=None, restarts=(), started: list | None = None) -> dict:
+                 control=None, restarts=(), started: list | None = None,
+                 remote: RemoteRun | None = None, heartbeat: Heartbeat | None = None) -> dict:
     """One attempt of the run. `started` gets an entry each time the workers come up."""
+    heartbeat = heartbeat or Heartbeat(None)
     source = make_source(cfg)
     tasks = train_tasks(cfg, source)
     seed = cfg.tasks.problem_seed if cfg.tasks.problem_seed is not None else cfg.run.seed
@@ -358,8 +382,10 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
     sets = eval_sets(cfg, source, tasks)
     guards = make_guards(cfg.rewards, cfg.rollout.max_new_tokens)
     tokenizer = load_tokenizer(cfg)
+    sample_tokenizer = tokenizer if cfg.logging.sample_tokens else None
     pool = engine = scheduler = None
-    ckpt = Checkpointer(run_dir, cfg.cluster.keep_checkpoints, cfg.cluster.async_checkpoint)
+    ckpt = Checkpointer(run_dir, cfg.cluster.keep_checkpoints, cfg.cluster.async_checkpoint,
+                        remote)
     try:
         pool = RewardPool(source, cfg.rewards.timeout_seconds, "answer_tag" in cfg.rewards.guards)
         # only a restart waits: until the workers have come up once, a wrong config must not wait
@@ -375,6 +401,7 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             engine.load_weights(trainer.version, trainer.weights())
         start_gap = await agreement_check(cfg, engine, trainer, iter(make_sampler()),
                                           resumed=saved is not None)
+        heartbeat.beat()
         startup_s = time.monotonic() - t_start - (saved["elapsed_s"] if saved else 0)
 
         def counters() -> dict:
@@ -417,13 +444,14 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             # between steps nothing loads new weights: the whole eval runs on this version
             samples = []
             rows = await evaluate(cfg, engine, pool, sets, step, scheduler.engine_version,
-                                  samples)
+                                  samples, sample_tokenizer)
             if samples:
                 _append(samples_path, samples)
             _append(eval_path, [{**r, "rerun": False} for r in rows])
             evals[step] = split_means(rows)
             if log:
                 log.eval(step, evals[step])
+            heartbeat.beat()
 
         if cfg.eval.at_start and not saved:
             await run_eval(0)
@@ -439,10 +467,12 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             _append(steps_path, records[-1:])
             sampled = result.groups[:cfg.logging.sample_groups]
             if sampled:
-                _append(samples_path, [sample_record(step, None, r, r.score, r.reward)
+                _append(samples_path, [sample_record(step, None, r, r.score, r.reward,
+                                                     sample_tokenizer)
                                        for grp in sampled for r in grp])
             if log:
                 log.step(records[-1])
+            heartbeat.beat()
             last = step == cfg.run.steps
             if last and cfg.mode == "carryover":
                 await scheduler.drain()
@@ -452,7 +482,8 @@ async def _train(cfg, run_dir: Path, t_start: float, saved: dict | None, log=Non
             if done:
                 checkpoint(step)
             if control:
-                done = await _between_steps(control, cfg, trainer, step, checkpoint, done)
+                done = await _between_steps(control, cfg, trainer, step, checkpoint, done,
+                                            heartbeat)
                 if control.stop:
                     if not done:
                         checkpoint(step)
@@ -500,22 +531,40 @@ def _fresh_files(run_dir: Path) -> None:
 
 def train(cfg, resume=None) -> Path:
     """Run training; write steps.jsonl, gpu.jsonl, eval.jsonl, summary.json under the run dir.
-    `resume` is a run dir: training goes on there from its last checkpoint."""
+    `resume` is a run dir: training goes on there from its last checkpoint. With
+    `cluster.checkpoint_url`, a later checkpoint there is downloaded first.
+    The string "auto" resumes in `<run.output_dir>/<run.name>` if there is a checkpoint file for
+    it, there or under `cluster.checkpoint_url`, and else starts a new run."""
     check_implemented(cfg)
     saved, elapsed = None, 0.0
     if resume is not None:
+        auto = resume == "auto"  # a Path("auto") is a directory
+        if auto:
+            resume = Path(cfg.run.output_dir) / cfg.run.name
+        else:
+            resume = Path(resume).resolve()
+            cfg.run.output_dir, cfg.run.name = str(resume.parent), resume.name
+        remote = make_remote(cfg)
+        if remote:  # its errors are raised: an older local state must not be used in silence
+            remote.fetch(resume)
         saved = load_checkpoint(resume)
-        if saved is None:
+        # auto starts afresh only without any file: a fresh start deletes unreadable ones
+        if saved is None and not (auto and not any((resume / "checkpoints").glob("step_*.pt"))):
             raise FileNotFoundError(f"no checkpoint under {resume}")
-        resume, elapsed = Path(resume).resolve(), saved["elapsed_s"]
-        cfg.run.output_dir, cfg.run.name = str(resume.parent), resume.name
+        elapsed = saved["elapsed_s"] if saved else 0.0
     t_start = time.monotonic() - elapsed  # wall clock includes the time before the checkpoint
     run_dir = Path(cfg.run.output_dir) / cfg.run.name
+    remote = make_remote(cfg)  # after a resume has set run.name
+    # listing also fails here on wrong credentials
+    if saved is None and remote and remote.steps():
+        raise FileExistsError(f"{remote.url} already has checkpoints: use another run.name or "
+                              f"cluster.checkpoint_url, or delete them yourself")
     run_dir.mkdir(parents=True, exist_ok=True)
     if saved is None:
         _fresh_files(run_dir)
         # not in _fresh_files: a restart from step 0 goes on with the logger that is open
-        for name in ("wandb_id.txt", "mlflow_id.txt", "logged_steps.json", "summary.json"):
+        for name in ("wandb_id.txt", "mlflow_id.txt", "swanlab_id.txt", "logged_steps.json",
+                     "summary.json"):
             (run_dir / name).unlink(missing_ok=True)
     (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg.model_dump(), sort_keys=False),
                                          encoding="utf-8")
@@ -524,12 +573,13 @@ def train(cfg, resume=None) -> Path:
     nvml = NvmlSampler(run_dir / "gpu.jsonl")
     nvml.start(elapsed)
     restarts, started = [], []
+    heartbeat = Heartbeat(url_from_env())  # one for all attempts: it warns once per run
     try:
         control = Control(cfg, run_dir) if cfg.control.enabled else None
         while True:
             try:
                 out = asyncio.run(_train(cfg, run_dir, t_start, saved, log, control,
-                                         restarts, started))
+                                         restarts, started, remote, heartbeat))
                 break
             except WorkerLost as e:
                 # gave_up: the last try of a wait, already counted in this restart
@@ -548,6 +598,7 @@ def train(cfg, resume=None) -> Path:
         raise
     finally:
         samples = nvml.stop()
+        heartbeat.close()
         if control:
             control.close()
     wall = time.monotonic() - t_start

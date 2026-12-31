@@ -3,9 +3,10 @@
 A run writes to `<run.output_dir>/<run.name>/`. The `.jsonl` files have one JSON object per line and
 grow while the run goes on.
 
-A new run (without `--resume`) in a directory that was used before empties or deletes the earlier
-run's records, checkpoints, W&B and MLflow ids, `logged_steps.json` and `summary.json`. The earlier
-`final/` stays until the new run saves its own, which replaces the whole folder.
+A new run (without `--resume`, or with `--resume auto` and no checkpoint file) in a directory that
+was used before empties or deletes the earlier run's records, checkpoints, W&B, MLflow and SwanLab
+ids, `logged_steps.json` and `summary.json`. The earlier `final/` stays until the new run saves its own,
+which replaces the whole folder.
 
 | File | Written |
 |---|---|
@@ -21,8 +22,9 @@ run's records, checkpoints, W&B and MLflow ids, `logged_steps.json` and `summary
 | `control.json` | While a run with `control.enabled` is going: its [address](http.md) |
 | [`control.jsonl`](#controljsonl) | For every control command that took effect |
 | `tensorboard/` | With `logging.tensorboard` |
-| `wandb_id.txt`, `mlflow_id.txt` | With W&B or MLflow: the id a resumed run continues |
-| `logged_steps.json` | With W&B, MLflow or TensorBoard: the last step and eval step sent to them, so a restarted or resumed run does not send them again |
+| `swanlab/` | With `logging.swanlab`: SwanLab's own files |
+| `wandb_id.txt`, `mlflow_id.txt`, `swanlab_id.txt` | With W&B, MLflow or SwanLab: the id a resumed run continues |
+| `logged_steps.json` | With W&B, MLflow, SwanLab or TensorBoard: the last step and eval step sent to them, so a restarted or resumed run does not send them again |
 
 ## steps.jsonl
 
@@ -98,6 +100,19 @@ answer texts, so it grows with N and the number of steps.
 | `tokens` | Answer length in tokens |
 | `finish_reason` | `stop`, `length` (token limit) or `cancelled` |
 | `weight_version` | The weights that generated the answer |
+| `token_texts` | Only with `logging.sample_tokens`: the text of each sampled token |
+| `logprobs` | Only with `logging.sample_tokens`: the log-prob of each token, rounded to 4 decimals |
+
+`logging.sample_tokens: true` adds the last two fields to training and evaluation lines. Both lists
+have `tokens` entries. Each token is decoded on its own, with special tokens kept, so an end token
+is visible. A character split over several tokens shows as replacement characters.
+
+The log-probs are the engine's values, not the trainer's. On training lines they are taken at the
+sampling temperature (`rollout.temperature`). Evaluation answers are decoded greedily, and the
+temperature behind their log-probs depends on the engine: `hf` divides the logits by
+`rollout.temperature`; `vllm` is sent temperature 0, and whether its values are then divided by
+`rollout.temperature` is not measured. With a temperature other than 1.0, do not compare
+evaluation log-probs with training ones.
 
 ## summary.json
 

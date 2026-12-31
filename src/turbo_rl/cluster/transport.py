@@ -382,15 +382,17 @@ class Hub(_SocketThread):
 
 class Link(_SocketThread):
     """Worker end. `on_call(op, call_id, body)`, `on_lost(reason)` and `on_stop()` run in the
-    socket thread and must not block."""
+    socket thread and must not block. The controller's first message may take `start_timeout_s`
+    (default: `timeout_s`); after it, `timeout_s` applies."""
 
     def __init__(self, address: str, token: str, info: dict, on_call, on_lost, on_stop,
-                 timeout_s: float = TIMEOUT_S) -> None:
+                 timeout_s: float = TIMEOUT_S, start_timeout_s: float | None = None) -> None:
         super().__init__(zmq.DEALER)
         host, port = split_address(address)
         self._sock.connect(f"tcp://{host}:{port}")
         self.on_call, self.on_lost, self.on_stop = on_call, on_lost, on_stop
         self.timeout_s = timeout_s
+        self._limit_s = timeout_s if start_timeout_s is None else start_timeout_s
         self._last_seen = time.monotonic()
         self.send("register", 0, {"token": token, "version": package_version(), "info": info})
         self._thread.start()
@@ -406,6 +408,7 @@ class Link(_SocketThread):
     def _receive(self, frames: list[bytes]) -> None:
         op, call_id, body = unpack(frames)
         self._last_seen = time.monotonic()
+        self._limit_s = self.timeout_s
         if op == "ping":
             self.send("pong", 0, [body, time.monotonic()])
         elif op == "reject":
@@ -422,5 +425,5 @@ class Link(_SocketThread):
         self.send("heartbeat", 0, None)
 
     def _check(self) -> None:
-        if time.monotonic() - self._last_seen > self.timeout_s:
-            self.on_lost(f"no message from the controller for {self.timeout_s:.0f} s")
+        if time.monotonic() - self._last_seen > self._limit_s:
+            self.on_lost(f"no message from the controller for {self._limit_s:.0f} s")

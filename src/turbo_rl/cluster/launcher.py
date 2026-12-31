@@ -1,8 +1,9 @@
-"""Starts one worker per GPU (locally, over SSH or under Slurm, or waits for workers another tool
-starts) and hides them behind the Engine and Trainer interfaces the controller uses on one GPU.
+"""Starts one worker per GPU (locally, over SSH, under Slurm, on a Ray cluster or as a Kubernetes
+Job, or waits for workers that SkyPilot or another tool starts) and hides them behind the Engine
+and Trainer interfaces the controller uses on one GPU.
 
-The controller machine must be one of the machines that run workers: its workers get the first
-ranks, and rank 0 writes the saved model.
+Workers on the controller's machine get the first ranks, and rank 0 writes the saved model. With
+`ssh` and `slurm` the controller machine must be one of the machines that run workers.
 """
 
 from __future__ import annotations
@@ -31,10 +32,11 @@ STOP_TIMEOUT_S = 15.0
 
 # -- command lines ---------------------------------------------------------------------------
 
-def worker_command(address: str, gpu: int | str) -> list[str]:
+def worker_command(address: str, gpu: int | str, wait_s: float | None = None) -> list[str]:
     """The command line that starts one worker."""
-    return [sys.executable, "-m", "turbo_rl.cli", "worker", "--controller", address,
+    argv = [sys.executable, "-m", "turbo_rl.cli", "worker", "--controller", address,
             "--gpu", str(gpu)]
+    return argv if wait_s is None else [*argv, "--wait", str(wait_s)]
 
 
 def ssh_command(host: str, argv: list[str]) -> list[str]:
@@ -86,7 +88,11 @@ class Processes:
     """The worker processes started from this machine."""
 
     def __init__(self) -> None:
-        self.running: list[tuple[str, subprocess.Popen]] = []
+        self.running: list[tuple[str, subprocess.Popen]] = []  # or objects that act like one
+
+    def add(self, label: str, process) -> None:
+        """Watch a process started elsewhere: it needs poll, returncode, wait and kill."""
+        self.running.append((label, process))
 
     def start(self, label: str, argv: list[str], token: str, stdin_token: bool = False) -> None:
         """Start a process with the run token in its environment, or on its stdin."""
@@ -362,6 +368,29 @@ class ClusterTrainer:
         self.cluster.close()
 
 
+def skypilot_workers() -> int:
+    """One worker per GPU of the SkyPilot task this process runs in."""
+    names = ("SKYPILOT_NUM_NODES", "SKYPILOT_NUM_GPUS_PER_NODE")
+    if not all(os.environ.get(n) for n in names):
+        raise ValueError(f"cluster.launcher skypilot: {' and '.join(names)} are not set. Run "
+                         "inside a SkyPilot task, or set cluster.workers")
+    nodes, gpus = (int(os.environ[n]) for n in names)
+    if nodes * gpus < 1:
+        raise ValueError("cluster.launcher skypilot: the task has no GPU; set cluster.workers")
+    return nodes * gpus
+
+
+def default_address() -> str:
+    """This machine's address on its default route, for workers that are not on it."""
+    try:
+        ip = local_ip("192.0.2.1")  # a documentation address: only the default route leads there
+    except OSError:
+        ip = ""
+    if not ip or ip.startswith(("127.", "0.")):
+        raise ValueError("no address of this machine found; set cluster.controller_address")
+    return ip
+
+
 def _start(cfg, workers: int | None):
     """(bind address, world size, function that starts the workers given port and token)."""
     c = cfg.cluster
@@ -385,12 +414,44 @@ def _start(cfg, workers: int | None):
                     procs.start(f"ssh to {host} for gpu {i}", argv, token, stdin_token=True)
 
         return f"*:{c.controller_port}", sum(counts), start
-    if c.launcher == "external":  # another tool (Kubernetes, a cloud job, by hand) starts them
-        if not c.workers or c.workers < 1:
-            raise ValueError("cluster.launcher external needs cluster.workers")
+    if c.launcher in ("external", "skypilot"):  # another tool starts them
+        world = c.workers
+        if world is None and c.launcher == "skypilot":
+            world = skypilot_workers()
+        if not world or world < 1:
+            raise ValueError(f"cluster.launcher {c.launcher} needs cluster.workers")
         if not os.environ.get("TURBO_RL_TOKEN"):
-            raise ValueError("cluster.launcher external needs the run token in TURBO_RL_TOKEN")
-        return f"*:{c.controller_port}", c.workers, lambda procs, port, token: None
+            raise ValueError(f"cluster.launcher {c.launcher} needs the run token in "
+                             "TURBO_RL_TOKEN")
+        return f"*:{c.controller_port}", world, lambda procs, port, token: None
+    if c.launcher == "ray":
+        from turbo_rl.cluster import ray_launcher
+
+        ray_launcher.check_ray(cfg)
+        ray = ray_launcher.import_ray()
+        ray.init(address="auto", ignore_reinit_error=True)  # joins the running cluster
+        address = c.controller_address or ray.util.get_node_ip_address()
+
+        def start(procs, port, token):
+            task = ray.remote(num_gpus=1, max_retries=0)(ray_launcher.run_worker_process)
+            for i in range(c.workers):
+                ref = task.remote(f"{address}:{port}", os.getcwd(), token)
+                procs.add(f"ray task {i}", ray_launcher.RayTask(ref))
+
+        return f"*:{c.controller_port}", c.workers, start
+    if c.launcher == "kubernetes":
+        from turbo_rl.cluster import kubernetes
+
+        template = kubernetes.check_kubernetes(cfg)
+        address = c.controller_address or default_address()
+
+        def start(procs, port, token):
+            items = kubernetes.manifests(template, kubernetes.job_name(cfg.run.name), c.workers,
+                                         f"{address}:{port}", token)
+            job = kubernetes.KubernetesJob(items)
+            procs.add(f"kubernetes job {job.name}", job)
+
+        return f"*:{c.controller_port}", c.workers, start
     nodes = subprocess.run(["scontrol", "show", "hostnames", os.environ["SLURM_JOB_NODELIST"]],
                            capture_output=True, text=True, check=True).stdout.split()
     gpus = torch.cuda.device_count()
@@ -406,7 +467,7 @@ def make_cluster(cfg, tokenizer=None, workers: int | None = None):
     """(ClusterEngine, ClusterTrainer). `workers` overrides the local GPU count. The tokenizer
     is not used: each worker loads its own."""
     bind, world, start = _start(cfg, workers)
-    external = cfg.cluster.launcher == "external"
+    external = cfg.cluster.launcher in ("external", "skypilot")
     token = os.environ["TURBO_RL_TOKEN"] if external else secrets.token_hex(32)
     procs = Processes()
     hub = Hub(bind, token, world, procs.poll)

@@ -30,13 +30,13 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 
 **Bigger models and clusters**
 
-- Tensor-parallel inference and sharded training, for models that don't fit on one GPU.
+- Tensor-parallel inference and sharded training, for models that don't fit on one GPU. Sharded
+  checkpoints belong here: today every trainer rank holds the same full state and rank 0 saves it,
+  so there is nothing to split.
 - Separate generation and training GPUs as an option: prefill/decode split, a router, several
   engine replicas (prime-rl, verl, slime).
 - Mixture-of-experts models: expert and context parallelism, FP8, offloading, Megatron (prime-rl,
   verl, NeMo-RL, ROLL).
-- Ray, Kubernetes and SkyPilot launchers (verl, OpenRLHF, AReaL, NeMo-RL). Any of them can already
-  start the workers with `cluster.launcher: external`.
 
 **Training methods**
 
@@ -47,12 +47,6 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 
 - Speculative decoding with an n-gram drafter built from recent rollouts. Only vLLM's own drafter
   is wired in (`rollout.speculative_ngram_tokens`), and it sees only the request's own text.
-
-**Operations**
-
-- Checkpoints on S3 or GCS, and sharded checkpoints.
-- SwanLab logging, a static HTML report, a dashboard with a token trace viewer, and heartbeats
-  (verl, prime-rl).
 
 ## Not planned
 
@@ -73,9 +67,20 @@ replies, and so on until the task is done, with or without tools. The plan, in o
 | Refill (DAPO dynamic sampling) and a pass-rate curriculum | [Choosing the problems](guides/prompts.md) |
 | Exact resume in strict mode, background checkpoints, worker restarts | [Checkpoints and restarts](guides/resume.md) |
 | Carry-over checkpoints that keep the buffered answers | [Checkpoints and restarts](guides/resume.md) |
+| A copy of each checkpoint on S3 or GCS, and resume from it on a new machine | [Checkpoints and restarts](guides/resume.md#a-copy-on-s3-or-gcs) |
+| Start or resume with the same command (`--resume auto`) | [Checkpoints and restarts](guides/resume.md#machines-that-can-be-taken-away) |
+| Workers started on a Ray cluster | [Several GPUs and machines](guides/multi-machine.md#ray) |
+| Workers started as a Kubernetes Job | [Several GPUs and machines](guides/multi-machine.md#kubernetes) |
+| Workers started by a SkyPilot task | [Several GPUs and machines](guides/multi-machine.md#skypilot) |
+| One command per machine for workers started by hand or another tool | [Several GPUs and machines](guides/multi-machine.md#anything-else) |
 | Live control API | [Change a run while it trains](guides/control.md) |
-| W&B, TensorBoard and MLflow logging | [Follow a run](guides/logging.md) |
+| Heartbeat to a monitoring address | [Follow a run](guides/logging.md#be-told-when-a-run-stops) |
+| W&B, TensorBoard, MLflow and SwanLab logging | [Follow a run](guides/logging.md) |
+| Static HTML report with curves for one or more runs | [Follow a run](guides/logging.md) |
+| Sampled answers and token probabilities in the HTML report | [Follow a run](guides/logging.md) |
+| Read-only live dashboard on the local machine | [Follow a run](guides/logging.md#watch-runs-in-a-browser) |
 | Sample of training and eval answers with their rewards | [Run files](reference/files.md#samplesjsonl) |
+| Tokens and log-probs of the sampled answers | [Run files](reference/files.md#samplesjsonl) |
 | Entropy estimate of the sampled answers in every step | [Run files](reference/files.md#stepsjsonl) |
 | Evaluation pinned to one weight version | [Scoring and evaluation](guides/scoring.md#in-detail) |
 | QLoRA (does not pass the agreement check yet) | [LoRA and QLoRA](guides/lora.md#qlora) |

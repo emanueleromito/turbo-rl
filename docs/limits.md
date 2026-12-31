@@ -14,9 +14,24 @@ These parts are built and tested on the CPU, but not yet measured on a GPU:
 - Saving a QLoRA adapter from real 4-bit weights, and `turbo-rl eval` on it. The CPU tests stand in
   float weights for the 4-bit base and use the `hf` engine.
 - Resuming a carry-over run with its saved answers on the vLLM engine.
+- The temperature behind vLLM's log-probs of greedy (evaluation) answers, as written with
+  `logging.sample_tokens`.
 - Two real machines. The path is tested on one machine only, with workers over loopback and fake
   `ssh`, `srun` and `scontrol`.
+- Ray (`cluster.launcher: ray`). It is tested with a fake module only, not with a real Ray cluster.
+- Kubernetes (`cluster.launcher: kubernetes`). No real cluster: `kubectl` is faked in the tests.
+- SkyPilot (`cluster.launcher: skypilot`, `examples/skypilot.yaml`). Only its environment
+  variables are faked in the tests; the task has not been launched.
+- `turbo-rl worker --gpu all` on real GPUs. It is tested with a faked GPU count and workers on the
+  CPU.
 - Waiting for a real machine that went away (`cluster.restart_wait_seconds`).
+- Copying checkpoints to a real S3 or GCS bucket and resuming from it (`cluster.checkpoint_url`).
+  The tests use fsspec's `memory://` filesystem, so neither `s3fs` nor `gcsfs` has been run, and
+  upload and download time are not measured.
+- SwanLab logging (`logging.swanlab`). It is tested with a fake module only, not with the real
+  package or service.
+- The heartbeat (`TURBO_RL_HEARTBEAT_URL`). It is tested against a local server only, over HTTP, not
+  with a monitoring service.
 
 ## Speed
 
@@ -83,7 +98,6 @@ is left is rounding in the two forward passes, which code cannot remove.
   cannot take a replacement, and the vLLM engine lives in the same process and uses that group. A
   replacement has to load the model from the start anyway and the others would wait for it, so all
   of them are started again.
-- Checkpoints are stored on the run dir's disk only; S3 or GCS is not built.
 - A carry-over run does not resume exactly. Answers still being written or scored at the save are
   lost, and their prompts are generated again from the first token, with a new seed and the weights
   of the checkpoint. Which groups finish first depends on timing, so a carry-over run is not

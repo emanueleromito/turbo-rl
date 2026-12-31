@@ -1,4 +1,4 @@
-"""TensorBoard and MLflow loggers against fake modules."""
+"""TensorBoard, MLflow and SwanLab loggers against fake modules."""
 
 import importlib.machinery
 import json
@@ -107,6 +107,60 @@ def test_mlflow_new_run_then_resume(tmp_path, monkeypatch):
     log.finish({"steps": 4, "note": "text"})
     assert ("start", "abc123", None) in calls and not any(c[0] == "params" for c in calls)
     assert ("metrics", {"summary/steps": 4.0}, None) in calls and calls[-1] == ("end", "FINISHED")
+
+
+def _fake_swanlab(calls):
+    fake = _module("swanlab")
+
+    def init(**kwargs):
+        calls.append(("init", kwargs))
+        return types.SimpleNamespace(log=lambda d, step=None: calls.append(("log", d, step)))
+
+    fake.init = init
+    fake.finish = lambda: calls.append(("finish",))
+    return fake
+
+
+def test_swanlab_new_run_then_resume(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setitem(sys.modules, "swanlab", _fake_swanlab(calls))
+    cfg = _cfg(tmp_path, swanlab=True, swanlab_project="p", swanlab_workspace="w",
+               swanlab_mode="offline")
+    check_available(cfg)
+    run_dir = tmp_path / "r"
+    run_dir.mkdir()
+    log = make_logger(cfg, run_dir)
+    log.step(RECORD)
+    log.eval(4, {"held_out": 0.25})
+    log.finish(None)  # a failed run
+    init = calls[0][1]
+    run_id = (run_dir / "swanlab_id.txt").read_text(encoding="utf-8")
+    assert (init["project"], init["workspace"], init["mode"]) == ("p", "w", "offline")
+    assert init["id"] == run_id and init["resume"] == "allow"
+    assert init["experiment_name"] == "r" and init["config"] == cfg.model_dump()
+    assert init["logdir"] == str(run_dir / "swanlab")
+    assert calls[1:] == [("log", {"step": 3, "reward_mean": 0.5, "shares_pct/0/train": 40.0}, 3),
+                         ("log", {"eval/held_out": 0.25}, 4), ("finish",)]
+
+    calls.clear()
+    log = make_logger(cfg, run_dir)
+    log.finish({"steps": 4, "note": "text"})  # no step seen
+    assert calls[0][1]["id"] == run_id
+    assert calls[1:] == [("log", {"summary/steps": 4}, None), ("finish",)]
+
+    calls.clear()
+    log = make_logger(cfg, run_dir)
+    log.eval(5, {"held_out": 0.5})
+    log.finish({"steps": 5})
+    assert calls[-2:] == [("log", {"summary/steps": 5}, 5), ("finish",)]
+
+
+def test_swanlab_missing_or_off(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "swanlab", None)  # any import of it would raise
+    with pytest.raises(ModuleNotFoundError, match="pip install swanlab"):
+        check_available(_cfg(tmp_path, swanlab=True))
+    check_available(_cfg(tmp_path))
+    assert make_logger(_cfg(tmp_path), tmp_path) is None
 
 
 def test_mlflow_name():

@@ -9,9 +9,11 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 import torch
+import yaml
 
 from conftest import write_jsonl
 from turbo_rl.cluster import launcher
@@ -140,6 +142,29 @@ def test_worker_notices_a_lost_controller():
         assert "no message from the controller" in lost[0]
     finally:
         link.close()
+
+
+def test_worker_waits_for_a_controller_that_binds_late():
+    port, lost = launcher_port(), []
+    info = {"host": "h", "ip": "127.0.0.1", "gpu": 0, "pid": 0, "free_port": 1}
+    link = Link(f"127.0.0.1:{port}", "t", info, lambda *a: None, lost.append, lambda: None,
+                timeout_s=3.0, start_timeout_s=60.0)
+    hub = None
+    try:
+        time.sleep(4.0)  # longer than timeout_s
+        assert not lost
+        hub = Hub(f"127.0.0.1:{port}", "t", 1)
+        hub.wait_for_workers(10)
+        assert not lost
+        hub._close_socket()  # no "stop" message
+        end = time.monotonic() + 20  # well under start_timeout_s
+        while not lost and time.monotonic() < end:
+            time.sleep(0.05)
+        assert lost and "no message from the controller for 3 s" in lost[0]
+    finally:
+        link.close()
+        if hub:
+            hub.close()
 
 
 # -- pure functions ----------------------------------------------------------------------------
@@ -368,6 +393,65 @@ def test_worker_needs_the_token(monkeypatch):
     assert res.exit_code != 0 and "TURBO_RL_TOKEN" in str(res.exception)
 
 
+def test_gpu_must_be_a_number_or_all():
+    from typer.testing import CliRunner
+
+    from turbo_rl.cli import app
+
+    res = CliRunner().invoke(app, ["worker", "--controller", "127.0.0.1:1", "--gpu", "x"])
+    assert res.exit_code == 2
+
+
+def test_gpu_all_stops_the_others_when_one_worker_fails(monkeypatch):
+    from typer.testing import CliRunner
+
+    from turbo_rl.cli import app
+
+    def command(address, gpu, wait_s=None):
+        code = "import sys, time; time.sleep(600) if sys.argv[1] == '0' else sys.exit(3)"
+        return [sys.executable, "-c", code, str(gpu)]
+
+    started, popen = [], subprocess.Popen
+
+    def spy(*args, **kw):
+        started.append(popen(*args, **kw))
+        return started[-1]
+
+    monkeypatch.setenv("TURBO_RL_TOKEN", "t")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(launcher, "worker_command", command)
+    monkeypatch.setattr(subprocess, "Popen", spy)
+    res = CliRunner().invoke(app, ["worker", "--controller", "127.0.0.1:1", "--gpu", "all"])
+    assert res.exit_code == 3
+    assert len(started) == 2 and all(p.poll() is not None for p in started)
+
+
+def test_gpu_all_starts_a_worker_per_gpu(tmp_path, model_dir, monkeypatch):
+    """The command runs as its own process with two GPUs faked; its workers run on the CPU."""
+    port = launcher_port()
+    cfg = _config(tmp_path, model_dir, launcher="external", controller_port=port, workers=2)
+    monkeypatch.setenv("TURBO_RL_TOKEN", "shared-secret")
+    env = {k: v for k, v in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}
+    code = ("import torch; torch.cuda.device_count = lambda: 2; "
+            "from turbo_rl.cli import app; app()")
+    parent = subprocess.Popen(
+        [sys.executable, "-c", code, "worker", "--controller", f"127.0.0.1:{port}",
+         "--gpu", "all", "--wait", "120"], env=env, stdin=subprocess.DEVNULL)
+    try:
+        engine, trainer = make_cluster(cfg)
+        pids = [p.info["pid"] for p in engine.hub.peers]
+        try:
+            assert sorted(p.info["gpu"] for p in engine.hub.peers) == [0, 1]
+            _run_steps(engine, trainer, 1)
+        finally:
+            engine.close()
+        assert parent.wait(60) == 0
+        assert not any(_alive(p) for p in pids)
+    finally:
+        if parent.poll() is None:
+            parent.terminate()
+
+
 def test_train_and_resume_through_the_controller(tmp_path, model_dir, monkeypatch):
     from safetensors.torch import load_file
 
@@ -568,6 +652,61 @@ def test_slurm_launcher_with_fake_scontrol_and_srun(tmp_path, model_dir, monkeyp
         _run_steps(engine, trainer, 1)
     finally:
         engine.close()
+
+
+def test_skypilot_launcher_counts_the_workers_of_the_task(tmp_path, model_dir, monkeypatch):
+    """`launcher: skypilot` with the task's variables faked: one machine with 2 GPUs."""
+    port = launcher_port()
+    cfg = _config(tmp_path, model_dir, launcher="skypilot", controller_port=port)
+    monkeypatch.delenv("SKYPILOT_NUM_NODES", raising=False)
+    monkeypatch.delenv("SKYPILOT_NUM_GPUS_PER_NODE", raising=False)
+    monkeypatch.setenv("TURBO_RL_TOKEN", "shared-secret")
+    with pytest.raises(ValueError, match="inside a SkyPilot task, or set cluster.workers"):
+        make_cluster(cfg)
+    monkeypatch.setenv("SKYPILOT_NUM_NODES", "1")
+    monkeypatch.setenv("SKYPILOT_NUM_GPUS_PER_NODE", "2")
+    assert launcher._start(cfg, None)[1] == 2
+    cfg.cluster.workers = 3  # wins over the task's count
+    assert launcher._start(cfg, None)[1] == 3
+    cfg.cluster.workers = None
+    monkeypatch.delenv("TURBO_RL_TOKEN")
+    with pytest.raises(ValueError, match="TURBO_RL_TOKEN"):
+        make_cluster(cfg)
+    monkeypatch.setenv("TURBO_RL_TOKEN", "shared-secret")
+    workers = [subprocess.Popen(launcher.worker_command(f"127.0.0.1:{port}", i),
+                                stdin=subprocess.DEVNULL) for i in range(2)]
+    try:
+        engine, trainer = make_cluster(cfg)
+        try:
+            assert engine.world == 2 and engine.cluster.procs.running == []
+            _run_steps(engine, trainer, 1)
+        finally:
+            engine.close()
+        for w in workers:
+            assert w.wait(60) == 0
+    finally:
+        for w in workers:
+            if w.poll() is None:
+                w.kill()
+
+
+def test_skypilot_example_task():
+    path = Path(__file__).parents[1] / "examples" / "skypilot.yaml"
+    text = path.read_text(encoding="utf-8")
+    task = yaml.safe_load(text)
+    assert task["num_nodes"] == 2
+    assert task["secrets"] == {"TURBO_RL_TOKEN": None}  # required, and no value in the file
+    assert "TURBO_RL_TOKEN" not in task.get("envs", {})
+    assert "TURBO_RL_TOKEN=" not in task["setup"] + task["run"]
+
+
+@needs_bash
+def test_skypilot_example_run_is_valid_bash():
+    path = Path(__file__).parents[1] / "examples" / "skypilot.yaml"
+    run = yaml.safe_load(path.read_text(encoding="utf-8"))["run"]
+    # bytes: a text pipe on Windows writes "\r\n", which bash rejects
+    done = subprocess.run([_bash(), "-n"], input=run.encode(), capture_output=True, timeout=30)
+    assert done.returncode == 0, done.stderr
 
 
 def test_external_launcher_waits_for_workers_started_elsewhere(tmp_path, model_dir, monkeypatch):
